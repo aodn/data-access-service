@@ -26,6 +26,7 @@ from data_access_service.core.duckdbclients.dataindexclients import (
     DataIndexDuckDBClient,
 )
 from data_access_service.core import data_index_files
+from data_access_service.models.data_index_types import DataIndexCoverage
 from data_access_service.models.pmtiles_types import TimeExtent
 
 log = logging.getLogger(__name__)
@@ -49,8 +50,9 @@ RESULT_COLUMNS = (
 _client: Optional[DataIndexDuckDBClient] = None
 _client_lock = threading.Lock()
 _spatial_loaded = False
-# The data-index uuids (uuids with original NetCDF files in the data index)
-_data_index_uuids: Optional[frozenset[str]] = None
+# The data-index uuids (uuids with original NetCDF files in the data index),
+# each with the time and area its files cover
+_data_index_coverage: Optional[dict[str, DataIndexCoverage]] = None
 
 
 def _get_client() -> DataIndexDuckDBClient:
@@ -189,18 +191,18 @@ def get_time_extent_for_uuid(uuid: str) -> TimeExtent:
     )
 
 
-def load_data_index_uuids() -> None:
-    """Read the data-index uuids into memory."""
-    global _data_index_uuids
-    uuids = data_index_files.list_data_index_uuids(_get_client())
-    _data_index_uuids = uuids
-    log.info("Loaded %d data-index uuids", len(uuids))
+def load_data_index_coverage() -> None:
+    """Read the data-index uuids and their coverage into memory."""
+    global _data_index_coverage
+    coverage = data_index_files.list_data_index_coverage(_get_client())
+    _data_index_coverage = coverage
+    log.info("Loaded %d data-index uuids", len(coverage))
 
 
-def is_data_index_uuid(uuid: str) -> bool:
-    """True when ``uuid`` is a data-index uuid.
+def get_data_index_coverage(uuid: str) -> Optional[DataIndexCoverage]:
+    """The coverage of ``uuid``; None when it is not a data-index uuid.
 
-    A lookup in memory, no S3 read. False until the load is done.
+    A lookup in memory, no S3 read. None until the load is done.
     """
-    uuids = _data_index_uuids
-    return uuids is not None and uuid in uuids
+    coverage = _data_index_coverage
+    return coverage.get(uuid) if coverage is not None else None

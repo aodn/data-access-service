@@ -11,8 +11,9 @@ from data_access_service.core.duckdbclients.dataindexclients import (
 from data_access_service.core import data_index
 from data_access_service.core.data_index_files import (
     find_data_index_files,
-    list_data_index_uuids,
+    list_data_index_coverage,
 )
+from data_access_service.core.descriptor import Coordinate, TimeRange
 from data_access_service.models.bounding_box import BoundingBox
 
 UUID = "uuid-1"
@@ -202,21 +203,70 @@ def test_lists_uuids_with_netcdf_files(client):
     _insert(client, "b.csv", uuid="uuid-2", file_format="csv")
     _insert(client, "c.nc", uuid="uuid-3")
 
-    assert list_data_index_uuids(client) == {UUID, "uuid-3"}
+    assert set(list_data_index_coverage(client)) == {UUID, "uuid-3"}
 
 
-def test_is_data_index_uuid_reads_the_loaded_uuids(client, monkeypatch):
+def test_time_coverage_is_the_earliest_and_latest_day(client):
+    _insert(client, "a.nc", start="2020-01-01T00:00:00Z", end="2020-01-31T00:00:00Z")
+    _insert(client, "compact.nc", start="20190601T000000Z", end="20190701T000000Z")
+    # 23:00 at -05:00 is the next day in UTC.
+    _insert(client, "offset.nc", start="2020-02-01", end="2020-03-01T23:00:00-05:00")
+    # Files with no time, or time that can't be parsed, don't count.
+    _insert(client, "no_time.nc", start=None, end=None)
+    _insert(client, "number_time.nc", start="23456.789", end="23457.789")
+
+    coverage = list_data_index_coverage(client)[UUID]
+
+    assert coverage.time == TimeRange(20190601, 20200302)
+
+
+def test_time_coverage_uses_one_side_when_the_other_is_missing(client):
+    _insert(client, "start_only.nc", start="2021-05-05T00:00:00Z", end=None)
+
+    coverage = list_data_index_coverage(client)[UUID]
+
+    assert coverage.time == TimeRange(20210505, 20210505)
+
+
+def test_area_coverage_uses_only_files_with_a_full_box(client):
+    _insert(client, "a.nc", lat=(-40.0, -30.0), lon=(140.0, 150.0))
+    _insert(client, "b.nc", lat=(-20.0, -10.0), lon=(110.0, 120.0))
+    # The download filter skips a box with any missing value, so it doesn't count.
+    _insert(client, "half_box.nc", lat=(-80.0, 80.0), lon=(None, 170.0))
+    _insert(client, "no_box.nc", lat=(None, None), lon=(None, None))
+
+    coverage = list_data_index_coverage(client)[UUID]
+
+    assert coverage.lat == Coordinate(-40.0, -10.0)
+    assert coverage.lng == Coordinate(110.0, 150.0)
+
+
+def test_no_time_and_no_box_is_none(client):
+    # Like Argo BGC: files, but no time and no box.
+    _insert(client, "a.nc", start=None, end=None, lat=(None, None), lon=(None, None))
+    _insert(client, "b.nc", start="bad", end="bad", lat=(-40.0, None))
+
+    coverage = list_data_index_coverage(client)[UUID]
+
+    assert coverage.time is None
+    assert coverage.lat is None
+    assert coverage.lng is None
+
+
+def test_coverage_is_read_from_memory_after_the_load(client, monkeypatch):
     monkeypatch.setattr(data_index, "_get_client", lambda: client)
-    monkeypatch.setattr(data_index, "_data_index_uuids", None)
+    monkeypatch.setattr(data_index, "_data_index_coverage", None)
     _insert(client, "a.nc")
 
-    # Not loaded yet: False, with no S3 read on the request path.
-    assert not data_index.is_data_index_uuid(UUID)
+    # Not loaded yet: None, with no S3 read on the request path.
+    assert data_index.get_data_index_coverage(UUID) is None
 
-    data_index.load_data_index_uuids()
+    data_index.load_data_index_coverage()
 
-    assert data_index.is_data_index_uuid(UUID)
-    assert not data_index.is_data_index_uuid("unknown")
+    assert data_index.get_data_index_coverage(UUID).time == TimeRange(
+        20200101, 20200131
+    )
+    assert data_index.get_data_index_coverage("unknown") is None
 
 
 def _memory_limit(con):
