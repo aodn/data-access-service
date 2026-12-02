@@ -3,7 +3,7 @@ from typing import Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from data_access_service.core.data_index import is_data_index_uuid
+from data_access_service.core.data_index import get_data_index_coverage
 from data_access_service.core.descriptor import Descriptor, KeyType
 from data_access_service.core.data_index_files import ORIGINAL_NETCDF_KEY
 from data_access_service.core.routes.auth import api_key_auth
@@ -13,16 +13,23 @@ router = APIRouter()
 
 
 def _data_index_metadata(uuid: str) -> Dict[str, Descriptor]:
-    """The one key of the data-index files of ``uuid``.
+    """The one key of the data-index files of ``uuid``, with the time and area
+    the files cover, so the portal shows only the filters that work.
 
     Empty when the uuid has none.
     A lookup in memory, so it answers as fast as the cloud-optimised keys.
     """
-    if not is_data_index_uuid(uuid):
+    coverage = get_data_index_coverage(uuid)
+    if coverage is None:
         return {}
     return {
         ORIGINAL_NETCDF_KEY: Descriptor(
-            uuid=uuid, dname=ORIGINAL_NETCDF_KEY, type=KeyType.DATA_INDEX
+            uuid=uuid,
+            dname=ORIGINAL_NETCDF_KEY,
+            lat=coverage.lat,
+            lng=coverage.lng,
+            type=KeyType.DATA_INDEX,
+            time=coverage.time,
         )
     }
 
@@ -43,8 +50,10 @@ async def get_mapped_metadata(
 
     Returns the cloud-optimised keys (``cloud_optimised``) and, when the
     collection has data-index files, one more key for them (``data_index``).
-    The caller picks by ``type``. ``include_data_index=false`` leaves the
-    data-index key out. 404 when the collection has no key at all.
+    The caller picks by ``type``. On the data-index key, ``time``, ``lat`` and
+    ``lng`` are what the files cover; null when no file has it.
+    ``include_data_index=false`` leaves the data-index key out. 404 when the
+    collection has no key at all.
 
     Without a uuid: the cloud-optimised keys of every collection.
     """

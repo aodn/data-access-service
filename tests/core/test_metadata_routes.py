@@ -6,9 +6,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from data_access_service.config.config import Config
-from data_access_service.core.descriptor import Descriptor
+from data_access_service.core.descriptor import Coordinate, Descriptor, TimeRange
 from data_access_service.core.routes import metadata as metadata_routes
 from data_access_service.core.routes.auth import api_key_auth
+from data_access_service.models.data_index_types import DataIndexCoverage
 from data_access_service.server import app
 
 URL = f"{Config.BASE_URL}/metadata/uuid-1"
@@ -22,14 +23,21 @@ CO_KEY_JSON = {
     "lng": None,
     "depth": None,
     "type": "cloud_optimised",
+    "time": None,
 }
+COVERAGE = DataIndexCoverage(
+    time=TimeRange(20150707, 20251130),
+    lat=Coordinate(-45.2, -9.8),
+    lng=Coordinate(110.1, 156.0),
+)
 DATA_INDEX_KEY_JSON = {
     "uuid": "uuid-1",
     "dname": "original_netcdfs",
-    "lat": None,
-    "lng": None,
+    "lat": {"min": -45.2, "max": -9.8},
+    "lng": {"min": 110.1, "max": 156.0},
     "depth": None,
     "type": "data_index",
+    "time": {"min_date": 20150707, "max_date": 20251130},
 }
 
 
@@ -55,10 +63,10 @@ def _co_keys():
     return {"a.parquet": Descriptor(uuid="uuid-1", dname="a.parquet")}
 
 
-def _in_index(monkeypatch, found=True):
-    """Whether the data index has NetCDF files for the uuid."""
-    lookup = MagicMock(return_value=found)
-    monkeypatch.setattr(metadata_routes, "is_data_index_uuid", lookup)
+def _in_index(monkeypatch, found=True, coverage=COVERAGE):
+    """Whether the data index has NetCDF files for the uuid, and their coverage."""
+    lookup = MagicMock(return_value=coverage if found else None)
+    monkeypatch.setattr(metadata_routes, "get_data_index_coverage", lookup)
     return lookup
 
 
@@ -103,6 +111,20 @@ def test_data_index_files_only_return_the_original_netcdfs_key(
 
     assert response.status_code == 200
     assert response.json() == {"original_netcdfs": DATA_INDEX_KEY_JSON}
+
+
+def test_files_with_no_time_and_no_box_return_null_coverage(monkeypatch, api, client):
+    # Like Argo BGC: the portal hides both filters.
+    api.get_mapped_meta_data.return_value = NOT_EXIST
+    _in_index(monkeypatch, coverage=DataIndexCoverage(time=None, lat=None, lng=None))
+
+    response = client.get(URL)
+
+    assert response.status_code == 200
+    key = response.json()["original_netcdfs"]
+    assert key["time"] is None
+    assert key["lat"] is None
+    assert key["lng"] is None
 
 
 def test_no_co_data_and_no_data_index_files_is_not_found(monkeypatch, api, client):

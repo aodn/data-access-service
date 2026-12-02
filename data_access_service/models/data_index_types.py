@@ -1,6 +1,8 @@
 from dataclasses import dataclass
 from datetime import datetime
 
+from data_access_service.core.descriptor import Coordinate, TimeRange
+
 
 @dataclass(frozen=True)
 class DataIndexFile:
@@ -14,6 +16,18 @@ class DataIndexFile:
     lat_max: float | None
     lon_min: float | None
     lon_max: float | None
+
+
+@dataclass(frozen=True)
+class DataIndexCoverage:
+    """The time and area that a collection's data-index files cover.
+
+    Each part is None when no file has it. Lon is as stored, so it can be 0-360.
+    """
+
+    time: TimeRange | None
+    lat: Coordinate | None
+    lng: Coordinate | None
 
 
 @dataclass(frozen=True)

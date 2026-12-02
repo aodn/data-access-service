@@ -10,15 +10,19 @@ The table's physical_dataset_id is not used: the data team says it is a
 system placeholder (always __DEFAULT__), not meant for users.
 """
 
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
+from data_access_service.core.descriptor import Coordinate, TimeRange
 from data_access_service.core.duckdbclients.dataindexclients import (
     DataIndexDuckDBClient,
 )
 from data_access_service.models.bounding_box import BoundingBox
-from data_access_service.models.data_index_types import DataIndexFile
+from data_access_service.models.data_index_types import (
+    DataIndexCoverage,
+    DataIndexFile,
+)
 
 # Value of the table's ``format`` column for a NetCDF file.
 NETCDF_FORMAT = "nc"
@@ -91,17 +95,57 @@ def _bbox_sql(bboxes: List[BoundingBox], params: List[Any]) -> str:
     return "(" + " OR ".join(groups) + ")"
 
 
-def list_data_index_uuids(client: DataIndexDuckDBClient) -> frozenset[str]:
-    """The data-index uuids: the uuids that have NetCDF files in the data index.
+def _day_sql(expr: str) -> str:
+    """The day of a timestamp as a ``YYYYMMDD`` number (the session is UTC)."""
+    return f"CAST(strftime({expr}, '%Y%m%d') AS INTEGER)"
 
-    For the metadata endpoint, so no join with the live inventory.
+
+def list_data_index_coverage(
+    client: DataIndexDuckDBClient,
+) -> Dict[str, DataIndexCoverage]:
+    """The data-index uuids (uuids with NetCDF files), each with its coverage.
+
+    Times and boxes are read the same way as the download filter, so a filter
+    is shown only when it can change the file list. For the metadata
+    endpoint, so no join with the live inventory.
     """
     rows = client.execute(
-        f"SELECT DISTINCT metadata_uuid FROM {client.qualified_table}"
-        " WHERE format = ? AND metadata_uuid IS NOT NULL",
+        f"""
+        WITH f AS (
+            SELECT metadata_uuid,
+                   {_time_sql("time_coverage_start")} AS t_start,
+                   {_time_sql("time_coverage_end")} AS t_end,
+                   geospatial_lat_min AS lat_min,
+                   geospatial_lat_max AS lat_max,
+                   geospatial_lon_min AS lon_min,
+                   geospatial_lon_max AS lon_max,
+                   (geospatial_lat_min IS NOT NULL
+                    AND geospatial_lat_max IS NOT NULL
+                    AND geospatial_lon_min IS NOT NULL
+                    AND geospatial_lon_max IS NOT NULL) AS has_box
+            FROM {client.qualified_table}
+            WHERE format = ? AND metadata_uuid IS NOT NULL
+        )
+        SELECT metadata_uuid,
+               {_day_sql("min(coalesce(t_start, t_end))")},
+               {_day_sql("max(coalesce(t_end, t_start))")},
+               min(lat_min) FILTER (WHERE has_box),
+               max(lat_max) FILTER (WHERE has_box),
+               min(lon_min) FILTER (WHERE has_box),
+               max(lon_max) FILTER (WHERE has_box)
+        FROM f
+        GROUP BY metadata_uuid
+        """,
         [NETCDF_FORMAT],
     ).fetchall()
-    return frozenset(row[0] for row in rows)
+    return {
+        uuid: DataIndexCoverage(
+            time=TimeRange(day_min, day_max) if day_min is not None else None,
+            lat=Coordinate(lat_min, lat_max) if lat_min is not None else None,
+            lng=Coordinate(lon_min, lon_max) if lon_min is not None else None,
+        )
+        for uuid, day_min, day_max, lat_min, lat_max, lon_min, lon_max in rows
+    }
 
 
 def find_data_index_files(
@@ -114,9 +158,8 @@ def find_data_index_files(
     """The current files of ``uuid`` that overlap ``start..end`` and any of ``bboxes``.
 
     A file with no time in the index skips the time filter, and a file with no
-    bbox skips the area filter, so it is always listed. For now the portal
-    shows the time and area selectors even when a collection has no time or
-    bbox; the request range is ignored for those files.
+    bbox skips the area filter, so it is always listed. The portal shows a
+    filter only when a file of the collection has it (list_data_index_coverage).
 
     :param start: the request start; None means no lower time bound
     :param end: the request end; None means no upper time bound
