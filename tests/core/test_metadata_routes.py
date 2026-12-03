@@ -9,7 +9,7 @@ from data_access_service.config.config import Config
 from data_access_service.core.descriptor import Coordinate, Descriptor, TimeRange
 from data_access_service.core.routes import metadata as metadata_routes
 from data_access_service.core.routes.auth import api_key_auth
-from data_access_service.models.data_index_types import DataIndexCoverage
+from data_access_service.models.data_index_types import DataIndexProperties
 from data_access_service.server import app
 
 URL = f"{Config.BASE_URL}/metadata/uuid-1"
@@ -19,20 +19,23 @@ NOT_EXIST = {"not_exist": Descriptor(uuid="uuid-1")}
 CO_KEY_JSON = {
     "uuid": "uuid-1",
     "dname": "a.parquet",
+    "href": None,
     "lat": None,
     "lng": None,
     "depth": None,
     "type": "cloud_optimised",
     "time": None,
 }
-COVERAGE = DataIndexCoverage(
+COVERAGE = DataIndexProperties(
     time=TimeRange(20150707, 20251130),
     lat=Coordinate(-45.2, -9.8),
     lng=Coordinate(110.1, 156.0),
+    href=None,
 )
 DATA_INDEX_KEY_JSON = {
     "uuid": "uuid-1",
     "dname": "original_netcdfs",
+    "href": None,
     "lat": {"min": -45.2, "max": -9.8},
     "lng": {"min": 110.1, "max": 156.0},
     "depth": None,
@@ -66,7 +69,7 @@ def _co_keys():
 def _in_index(monkeypatch, found=True, coverage=COVERAGE):
     """Whether the data index has NetCDF files for the uuid, and their coverage."""
     lookup = MagicMock(return_value=coverage if found else None)
-    monkeypatch.setattr(metadata_routes, "get_data_index_coverage", lookup)
+    monkeypatch.setattr(metadata_routes, "get_data_index_properties", lookup)
     return lookup
 
 
@@ -116,7 +119,10 @@ def test_data_index_files_only_return_the_original_netcdfs_key(
 def test_files_with_no_time_and_no_box_return_null_coverage(monkeypatch, api, client):
     # Like Argo BGC: the portal hides both filters.
     api.get_mapped_meta_data.return_value = NOT_EXIST
-    _in_index(monkeypatch, coverage=DataIndexCoverage(time=None, lat=None, lng=None))
+    _in_index(
+        monkeypatch,
+        coverage=DataIndexProperties(time=None, lat=None, lng=None, href=None),
+    )
 
     response = client.get(URL)
 

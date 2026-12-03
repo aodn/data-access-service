@@ -3,7 +3,7 @@ from typing import Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from data_access_service.core.data_index import get_data_index_coverage
+from data_access_service.core.data_index import get_data_index_properties
 from data_access_service.core.descriptor import Descriptor, KeyType
 from data_access_service.core.data_index_files import ORIGINAL_NETCDF_KEY
 from data_access_service.core.routes.auth import api_key_auth
@@ -19,17 +19,18 @@ def _data_index_metadata(uuid: str) -> Dict[str, Descriptor]:
     Empty when the uuid has none.
     A lookup in memory, so it answers as fast as the cloud-optimised keys.
     """
-    coverage = get_data_index_coverage(uuid)
-    if coverage is None:
+    properties = get_data_index_properties(uuid)
+    if properties is None:
         return {}
     return {
         ORIGINAL_NETCDF_KEY: Descriptor(
             uuid=uuid,
             dname=ORIGINAL_NETCDF_KEY,
-            lat=coverage.lat,
-            lng=coverage.lng,
+            href=properties.href,
+            lat=properties.lat,
+            lng=properties.lng,
             type=KeyType.DATA_INDEX,
-            time=coverage.time,
+            time=properties.time,
         )
     }
 

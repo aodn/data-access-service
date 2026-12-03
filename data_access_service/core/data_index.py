@@ -26,7 +26,7 @@ from data_access_service.core.duckdbclients.dataindexclients import (
     DataIndexDuckDBClient,
 )
 from data_access_service.core import data_index_files
-from data_access_service.models.data_index_types import DataIndexCoverage
+from data_access_service.models.data_index_types import DataIndexProperties
 from data_access_service.models.pmtiles_types import TimeExtent
 
 log = logging.getLogger(__name__)
@@ -52,7 +52,7 @@ _client_lock = threading.Lock()
 _spatial_loaded = False
 # The data-index uuids (uuids with original NetCDF files in the data index),
 # each with the time and area its files cover
-_data_index_coverage: Optional[dict[str, DataIndexCoverage]] = None
+_data_index_properties: Optional[dict[str, DataIndexProperties]] = None
 
 
 def _get_client() -> DataIndexDuckDBClient:
@@ -193,16 +193,16 @@ def get_time_extent_for_uuid(uuid: str) -> TimeExtent:
 
 def load_data_index_coverage() -> None:
     """Read the data-index uuids and their coverage into memory."""
-    global _data_index_coverage
-    coverage = data_index_files.list_data_index_coverage(_get_client())
-    _data_index_coverage = coverage
-    log.info("Loaded %d data-index uuids", len(coverage))
+    global _data_index_properties
+    properties = data_index_files.list_data_index_coverage(_get_client())
+    _data_index_properties = properties
+    log.info("Loaded %d data-index uuids", len(properties))
 
 
-def get_data_index_coverage(uuid: str) -> Optional[DataIndexCoverage]:
+def get_data_index_properties(uuid: str) -> Optional[DataIndexProperties]:
     """The coverage of ``uuid``; None when it is not a data-index uuid.
 
     A lookup in memory, no S3 read. None until the load is done.
     """
-    coverage = _data_index_coverage
-    return coverage.get(uuid) if coverage is not None else None
+    properties = _data_index_properties
+    return properties.get(uuid) if properties is not None else None

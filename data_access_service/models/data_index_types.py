@@ -19,7 +19,7 @@ class DataIndexFile:
 
 
 @dataclass(frozen=True)
-class DataIndexCoverage:
+class DataIndexProperties:
     """The time and area that a collection's data-index files cover.
 
     Each part is None when no file has it. Lon is as stored, so it can be 0-360.
@@ -28,6 +28,7 @@ class DataIndexCoverage:
     time: TimeRange | None
     lat: Coordinate | None
     lng: Coordinate | None
+    href: str | None
 
 
 @dataclass(frozen=True)
