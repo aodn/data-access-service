@@ -722,6 +722,7 @@ class API(BaseAPI):
                     self._cached_metadata[uuid][key] = Descriptor(
                         uuid=uuid,
                         dname=key,
+                        href=f"https://{DataQuery.BUCKET_OPTIMISED_DEFAULT}.s3.ap-southeast-2.amazonaws.com/{key}",
                         lat=self._extract_coordinate(
                             data, uuid, key, STR_LATITUDE_UPPER_CASE
                         ),
