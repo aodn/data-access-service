@@ -100,6 +100,28 @@ class TestApi(unittest.TestCase):
                 "TIME mapped to eventDate, LATITUDE mapped to decimalLatitude, LONGITUDE mapped to decimalLongitude",
             )
 
+    def test_initialize_metadata_sets_descriptor_href(self):
+        with open(
+            Path(__file__).resolve().parent.parent / "canned/catalog_uncached.json",
+            "r",
+        ) as file:
+            catalog = json.load(file)
+
+        with patch.object(
+            DataQuery.Metadata, "metadata_catalog_uncached", return_value=catalog
+        ):
+            api = API()
+            api.initialize_metadata()
+
+        uuid = "541d4f15-122a-443d-ab4e-2b5feb08d6a0"
+        key = "animal_acoustic_tracking_delayed_qc.parquet"
+        descriptor = api.get_mapped_meta_data(uuid)[key]
+
+        self.assertEqual(
+            descriptor.href,
+            f"https://{DataQuery.BUCKET_OPTIMISED_DEFAULT}.s3.ap-southeast-2.amazonaws.com/{key}",
+        )
+
     def test_map_column_names_prefers_temporal_extent_over_timestamp(self):
         api = API()
         api._schema_keys = {
