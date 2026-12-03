@@ -20,7 +20,7 @@ from data_access_service.core.duckdbclients.dataindexclients import (
 )
 from data_access_service.models.bounding_box import BoundingBox
 from data_access_service.models.data_index_types import (
-    DataIndexCoverage,
+    DataIndexProperties,
     DataIndexFile,
 )
 
@@ -102,7 +102,7 @@ def _day_sql(expr: str) -> str:
 
 def list_data_index_coverage(
     client: DataIndexDuckDBClient,
-) -> Dict[str, DataIndexCoverage]:
+) -> Dict[str, DataIndexProperties]:
     """The data-index uuids (uuids with NetCDF files), each with its coverage.
 
     Times and boxes are read the same way as the download filter, so a filter
@@ -127,19 +127,20 @@ def list_data_index_coverage(
             WHERE format = ? AND metadata_uuid IS NOT NULL
         )
         SELECT metadata_uuid,
-               {_day_sql("min(coalesce(t_start, t_end))")},
-               {_day_sql("max(coalesce(t_end, t_start))")},
-               min(lat_min) FILTER (WHERE has_box),
-               max(lat_max) FILTER (WHERE has_box),
-               min(lon_min) FILTER (WHERE has_box),
-               max(lon_max) FILTER (WHERE has_box)
+            {_day_sql("min(coalesce(t_start, t_end))")},
+            {_day_sql("max(coalesce(t_end, t_start))")},
+            min(lat_min) FILTER (WHERE has_box),
+            max(lat_max) FILTER (WHERE has_box),
+            min(lon_min) FILTER (WHERE has_box),
+            max(lon_max) FILTER (WHERE has_box)
         FROM f
         GROUP BY metadata_uuid
         """,
         [NETCDF_FORMAT],
     ).fetchall()
     return {
-        uuid: DataIndexCoverage(
+        uuid: DataIndexProperties(
+            href=client.s3_href,
             time=TimeRange(day_min, day_max) if day_min is not None else None,
             lat=Coordinate(lat_min, lat_max) if lat_min is not None else None,
             lng=Coordinate(lon_min, lon_max) if lon_min is not None else None,

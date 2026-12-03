@@ -255,18 +255,18 @@ def test_no_time_and_no_box_is_none(client):
 
 def test_coverage_is_read_from_memory_after_the_load(client, monkeypatch):
     monkeypatch.setattr(data_index, "_get_client", lambda: client)
-    monkeypatch.setattr(data_index, "_data_index_coverage", None)
+    monkeypatch.setattr(data_index, "_data_index_properties", None)
     _insert(client, "a.nc")
 
     # Not loaded yet: None, with no S3 read on the request path.
-    assert data_index.get_data_index_coverage(UUID) is None
+    assert data_index.get_data_index_properties(UUID) is None
 
     data_index.load_data_index_coverage()
 
-    assert data_index.get_data_index_coverage(UUID).time == TimeRange(
+    assert data_index.get_data_index_properties(UUID).time == TimeRange(
         20200101, 20200131
     )
-    assert data_index.get_data_index_coverage("unknown") is None
+    assert data_index.get_data_index_properties("unknown") is None
 
 
 def _memory_limit(con):

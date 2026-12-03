@@ -42,6 +42,7 @@ class Descriptor:
 
     uuid: Final[str]
     dname: Final[str]
+    href: Final[str]
     lat: Final[Coordinate]
     lng: Final[Coordinate]
     depth: Final[Depth]
@@ -52,6 +53,7 @@ class Descriptor:
         self,
         uuid: str,
         dname: str = None,
+        href: str = None,
         lat: Coordinate = None,
         lng: Coordinate = None,
         depth: Depth = None,
@@ -60,6 +62,7 @@ class Descriptor:
     ):
         self.uuid = uuid
         self.dname = dname
+        self.href = href
         self.depth = depth
         self.lat = lat
         self.lng = lng

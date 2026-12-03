@@ -62,6 +62,11 @@ class DataIndexDuckDBClient(DuckDBClient):
         return self._duckdb_client
 
     @property
+    def s3_href(self) -> str:
+        cfg = self._config
+        return f"https://{cfg.region}.console.aws.amazon.com/s3/table-buckets/bucket/{cfg.table_bucket}/namespace/{cfg.namespace}/table/{cfg.table_name}"
+
+    @property
     def qualified_table(self) -> str:
         """``catalog.namespace.table`` for the live collection-mapping table."""
         cfg = self._config
