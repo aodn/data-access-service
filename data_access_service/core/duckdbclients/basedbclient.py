@@ -17,7 +17,12 @@ _PROGRESS_LOG_INTERVAL_SECONDS = 60
 
 def _is_s3_auth_failure(exc: BaseException) -> bool:
     text = str(exc)
-    return "ExpiredToken" in text or "HTTP 401" in text or "HTTP 403" in text
+    return (
+        "ExpiredToken" in text
+        or "InvalidToken" in text
+        or "HTTP 401" in text
+        or "HTTP 403" in text
+    )
 
 
 class DuckDBClient(ABC):
@@ -160,6 +165,11 @@ class DuckDBClient(ABC):
         except duckdb.HTTPException as exc:
             if not _is_s3_auth_failure(exc):
                 raise
+            self._logger.warning(
+                "S3 auth failure, refreshing secret (generation=%d): %s",
+                generation,
+                str(exc).replace("\n", " ")[:300],
+            )
         self._refresh_expired_s3_secrets(generation)
         return fn()
 
@@ -169,6 +179,10 @@ class DuckDBClient(ABC):
                 return
             self._replace_chain_secrets_from_boto()
             self._s3_secret_generation += 1
+            self._logger.info(
+                "S3 secret replaced from boto3 (generation=%d)",
+                self._s3_secret_generation,
+            )
 
     def _replace_chain_secrets_from_boto(self) -> None:
         """Write the current boto3 credentials over each credential-chain secret.
