@@ -22,6 +22,7 @@ from data_access_service.models.bounding_box import BoundingBox
 from data_access_service.models.data_index_types import (
     DataIndexProperties,
     DataIndexFile,
+    DataIndexSizeSummary,
 )
 
 # Value of the table's ``format`` column for a NetCDF file.
@@ -43,18 +44,28 @@ def _time_sql(column: str) -> str:
     )
 
 
-def _files_sql(table: str, live_table: Optional[str] = None) -> str:
+def _files_sql(
+    table: str, live_table: Optional[str] = None, key_prefix: bool = False
+) -> str:
     """CTE ``f``: the NetCDF rows of one uuid, with parsed times.
 
     With ``live_table``, an inner join drops old versions and deleted files.
-    Binds the uuid and the format. Column order matches DataIndexFile.
+    When ``key_prefix`` is True (requires ``live_table``), adds two params for
+    key range filtering. Binds uuid, format, and optionally key bounds.
+    Column order matches DataIndexFile.
     """
+    if key_prefix and not live_table:
+        raise ValueError("key_prefix requires live_table")
+
     join = (
         f"JOIN {live_table} s ON s.bucket = m.bucket AND s.key = m.key"
         " AND s.version_id = m.version_id"
         if live_table
         else ""
     )
+    key_filter = " AND s.key >= ? AND s.key < ?" if key_prefix else ""
+    size_col = "s.size AS size" if live_table else "NULL::BIGINT AS size"
+
     return f"""
         WITH f AS (
             SELECT m.bucket, m.key,
@@ -63,10 +74,11 @@ def _files_sql(table: str, live_table: Optional[str] = None) -> str:
                    m.geospatial_lat_min AS lat_min,
                    m.geospatial_lat_max AS lat_max,
                    m.geospatial_lon_min AS lon_min,
-                   m.geospatial_lon_max AS lon_max
+                   m.geospatial_lon_max AS lon_max,
+                   {size_col}
             FROM {table} m
             {join}
-            WHERE m.metadata_uuid = ? AND m.format = ?
+            WHERE m.metadata_uuid = ? AND m.format = ?{key_filter}
         )
     """
 
@@ -98,6 +110,37 @@ def _bbox_sql(bboxes: List[BoundingBox], params: List[Any]) -> str:
 def _day_sql(expr: str) -> str:
     """The day of a timestamp as a ``YYYYMMDD`` number (the session is UTC)."""
     return f"CAST(strftime({expr}, '%Y%m%d') AS INTEGER)"
+
+
+def _prefix_bounds(prefix: str) -> tuple[str, str]:
+    """Return (prefix, upper) where upper is the last char incremented by one code point."""
+    if not prefix:
+        raise ValueError("prefix cannot be empty")
+    return (prefix, prefix[:-1] + chr(ord(prefix[-1]) + 1))
+
+
+def _filter_sql(
+    start: Optional[pd.Timestamp],
+    end: Optional[pd.Timestamp],
+    bboxes: Optional[List[BoundingBox]],
+    params: List[Any],
+) -> str:
+    """Build WHERE clause for time and area filters, appending params."""
+    # TRUE keeps the WHERE valid when there is no filter.
+    where = ["TRUE"]
+    if start is not None:
+        where.append("(t_end IS NULL OR t_end >= ?)")
+        params.append(start)
+    if end is not None:
+        where.append("(t_start IS NULL OR t_start <= ?)")
+        params.append(end)
+    if bboxes:
+        no_bbox = " OR ".join(
+            f"{column} IS NULL"
+            for column in ("lat_min", "lat_max", "lon_min", "lon_max")
+        )
+        where.append(f"({no_bbox} OR {_bbox_sql(bboxes, params)})")
+    return " AND ".join(where)
 
 
 def list_data_index_coverage(
@@ -167,25 +210,43 @@ def find_data_index_files(
     :param bboxes: the request area; empty or None means no area filter
     """
     params: List[Any] = [uuid, NETCDF_FORMAT]
-    # TRUE keeps the WHERE valid when there is no filter.
-    where = ["TRUE"]
-    if start is not None:
-        where.append("(t_end IS NULL OR t_end >= ?)")
-        params.append(start)
-    if end is not None:
-        where.append("(t_start IS NULL OR t_start <= ?)")
-        params.append(end)
-    if bboxes:
-        no_bbox = " OR ".join(
-            f"{column} IS NULL"
-            for column in ("lat_min", "lat_max", "lon_min", "lon_max")
-        )
-        where.append(f"({no_bbox} OR {_bbox_sql(bboxes, params)})")
-
     files_sql = _files_sql(client.qualified_table, client.qualified_s3_metadata_table)
+    where = _filter_sql(start, end, bboxes, params)
     rows = client.execute(
-        f"{files_sql} SELECT * FROM f WHERE {' AND '.join(where)} ORDER BY key",
+        f"{files_sql} SELECT * FROM f WHERE {where} ORDER BY key",
         params,
     ).fetchall()
 
     return [DataIndexFile(*row) for row in rows]
+
+
+def summarise_data_index_files(
+    client: DataIndexDuckDBClient,
+    uuid: str,
+    start: Optional[pd.Timestamp] = None,
+    end: Optional[pd.Timestamp] = None,
+    bboxes: Optional[List[BoundingBox]] = None,
+    key_prefix: Optional[str] = None,
+) -> DataIndexSizeSummary:
+    """Same file selection as find_data_index_files, but returns three numbers instead of every row.
+
+    When ``key_prefix`` is given, only files whose key starts with that prefix
+    are counted (limits the inventory read to keys under that prefix).
+    """
+    params: List[Any] = [uuid, NETCDF_FORMAT]
+    if key_prefix is not None:
+        prefix_min, prefix_max = _prefix_bounds(key_prefix)
+        params.extend([prefix_min, prefix_max])
+    files_sql = _files_sql(
+        client.qualified_table,
+        client.qualified_s3_metadata_table,
+        key_prefix=key_prefix is not None,
+    )
+    where = _filter_sql(start, end, bboxes, params)
+    row = client.execute(
+        f"{files_sql} SELECT count(*), coalesce(sum(size), 0), "
+        f"count(*) FILTER (WHERE size IS NULL) FROM f WHERE {where}",
+        params,
+    ).fetchone()
+
+    return DataIndexSizeSummary(*row)

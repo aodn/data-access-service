@@ -16,6 +16,17 @@ class DataIndexFile:
     lat_max: float | None
     lon_min: float | None
     lon_max: float | None
+    # Object size in bytes from the live inventory, None when the inventory has none.
+    size: int | None = None
+
+
+@dataclass(frozen=True)
+class DataIndexSizeSummary:
+    """Aggregate size of files matching the request."""
+
+    file_count: int
+    total_size: int  # Sum of known sizes, 0 when none.
+    missing_size_count: int  # Matched files whose size is NULL.
 
 
 @dataclass(frozen=True)

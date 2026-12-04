@@ -12,9 +12,12 @@ from data_access_service.core import data_index
 from data_access_service.core.data_index_files import (
     find_data_index_files,
     list_data_index_coverage,
+    summarise_data_index_files,
+    _prefix_bounds,
 )
 from data_access_service.core.descriptor import Coordinate, TimeRange
 from data_access_service.models.bounding_box import BoundingBox
+from data_access_service.models.data_index_types import DataIndexSizeSummary
 
 UUID = "uuid-1"
 START = pd.Timestamp("2020-01-10", tz="UTC")
@@ -42,7 +45,7 @@ def client():
         )
         c.execute(
             f"""CREATE TABLE {c.qualified_s3_metadata_table} (
-                bucket VARCHAR, key VARCHAR, version_id VARCHAR)"""
+                bucket VARCHAR, key VARCHAR, version_id VARCHAR, size BIGINT)"""
         )
         yield c
 
@@ -58,6 +61,7 @@ def _insert(
     file_format="nc",
     version="v1",
     live=True,
+    size=100,
 ):
     """Add a file to the mapping table, and to the live inventory when ``live``."""
     client.execute(
@@ -67,8 +71,8 @@ def _insert(
     )
     if live:
         client.execute(
-            f"INSERT INTO {client.qualified_s3_metadata_table} VALUES (?, ?, ?)",
-            ["imos-data", key, version],
+            f"INSERT INTO {client.qualified_s3_metadata_table} VALUES (?, ?, ?, ?)",
+            ["imos-data", key, version, size],
         )
 
 
@@ -286,3 +290,118 @@ def test_memory_limit_comes_from_the_config_unless_given():
     with DataIndexDuckDBClient(memory_limit=cfg.batch_memory_limit) as c:
         assert _memory_limit(c) == batch_limit
     assert server_limit != batch_limit
+
+
+def test_find_returns_file_size(client):
+    _insert(client, "a.nc", size=100)
+    _insert(client, "b.nc", size=250)
+    _insert(client, "c.nc", size=None)
+
+    files = find_data_index_files(client, UUID, START, END, AREA)
+
+    assert len(files) == 3
+    assert files[0].size == 100
+    assert files[1].size == 250
+    assert files[2].size is None
+
+
+def test_summary_matches_find_results(client):
+    _insert(client, "a.nc", size=100)
+    _insert(client, "b.nc", size=250)
+    _insert(client, "c.nc", size=None)
+    _insert(
+        client, "before.nc", start="2019-01-01T00:00:00Z", end="2019-12-31T00:00:00Z"
+    )
+    _insert(client, "outside_area.nc", lon=(10.0, 20.0), size=500)
+    _insert(client, "other_uuid.nc", uuid="uuid-2", size=1000)
+    _insert(client, "not_netcdf.csv", file_format="csv", size=50)
+    _insert(client, "no_time.nc", start=None, end=None, size=75)
+    _insert(client, "no_bbox.nc", lat=(None, None), lon=(None, None), size=80)
+    _insert(client, "deleted.nc", live=False, size=999)
+
+    # Test with no filters
+    files_all = find_data_index_files(client, UUID)
+    summary_all = summarise_data_index_files(client, UUID)
+    assert summary_all.file_count == len(files_all)
+    assert summary_all.total_size == sum(
+        f.size for f in files_all if f.size is not None
+    )
+    assert summary_all.missing_size_count == sum(1 for f in files_all if f.size is None)
+
+    # Test with start, end, and area filters
+    files_filtered = find_data_index_files(client, UUID, START, END, AREA)
+    summary_filtered = summarise_data_index_files(client, UUID, START, END, AREA)
+    assert summary_filtered.file_count == len(files_filtered)
+    assert summary_filtered.total_size == sum(
+        f.size for f in files_filtered if f.size is not None
+    )
+    assert summary_filtered.missing_size_count == sum(
+        1 for f in files_filtered if f.size is None
+    )
+
+    # Test with start only
+    files_start = find_data_index_files(client, UUID, start=START)
+    summary_start = summarise_data_index_files(client, UUID, start=START)
+    assert summary_start.file_count == len(files_start)
+    assert summary_start.total_size == sum(
+        f.size for f in files_start if f.size is not None
+    )
+
+    # Test with end only
+    files_end = find_data_index_files(client, UUID, end=END)
+    summary_end = summarise_data_index_files(client, UUID, end=END)
+    assert summary_end.file_count == len(files_end)
+    assert summary_end.total_size == sum(
+        f.size for f in files_end if f.size is not None
+    )
+
+    # Test with area that matches nothing
+    no_match_area = [BoundingBox(min_lon=200, min_lat=70, max_lon=210, max_lat=80)]
+    files_no_match = find_data_index_files(client, UUID, bboxes=no_match_area)
+    summary_no_match = summarise_data_index_files(client, UUID, bboxes=no_match_area)
+    assert summary_no_match.file_count == len(files_no_match)
+    assert summary_no_match.total_size == sum(
+        f.size for f in files_no_match if f.size is not None
+    )
+
+
+def test_summary_empty_selection(client):
+    _insert(client, "a.nc")
+
+    summary = summarise_data_index_files(client, "unknown-uuid")
+
+    assert summary == DataIndexSizeSummary(0, 0, 0)
+
+
+def test_summary_missing_size_counts_in_file_count_but_not_total(client):
+    _insert(client, "a.nc", size=100)
+    _insert(client, "b.nc", size=None)
+
+    summary = summarise_data_index_files(client, UUID)
+
+    assert summary.file_count == 2
+    assert summary.total_size == 100
+    assert summary.missing_size_count == 1
+
+
+def test_key_prefix_filters_inventory_read(client):
+    _insert(client, "IMOS/Argo/file1.nc", size=100)
+    _insert(client, "IMOS/Argo/file2.nc", size=200)
+    _insert(client, "IMOS/ANMN/file3.nc", size=300)
+    _insert(client, "IMOS/Argo0x.nc", size=400)  # Just past the range
+
+    summary_argo = summarise_data_index_files(client, UUID, key_prefix="IMOS/Argo/")
+    summary_anmn = summarise_data_index_files(client, UUID, key_prefix="IMOS/ANMN/")
+
+    assert summary_argo.file_count == 2
+    assert summary_argo.total_size == 300
+    assert summary_anmn.file_count == 1
+    assert summary_anmn.total_size == 300
+
+
+def test_prefix_bounds():
+    assert _prefix_bounds("IMOS/Argo/") == ("IMOS/Argo/", "IMOS/Argo0")
+    assert _prefix_bounds("test") == ("test", "tesu")
+
+    with pytest.raises(ValueError):
+        _prefix_bounds("")
