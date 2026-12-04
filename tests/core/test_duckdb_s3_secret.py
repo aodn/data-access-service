@@ -132,6 +132,27 @@ def test_http_403_replaces_secret_once_and_retries():
     client.close()
 
 
+def test_invalid_token_replaces_secret_once_and_retries():
+    client = _Client()
+    client._s3_chain_secrets.add("my-bucket")
+    calls = {"n": 0}
+
+    def read():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise duckdb.HTTPException(
+                "HTTP 400 Bad Request\n\nInvalidToken: The provided token is "
+                "malformed or otherwise invalid."
+            )
+        return "ok"
+
+    with patch.object(client, "_replace_chain_secrets_from_boto") as replace:
+        assert client._call_refreshing_s3(read) == "ok"
+    assert calls["n"] == 2
+    replace.assert_called_once()
+    client.close()
+
+
 def test_other_http_errors_are_not_retried():
     client = _Client()
 
