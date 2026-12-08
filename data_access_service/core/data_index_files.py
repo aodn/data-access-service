@@ -200,8 +200,7 @@ def list_data_index_coverage(
 def data_index_time_window(
     start_date: str, end_date: str
 ) -> tuple[Optional[pd.Timestamp], Optional[pd.Timestamp]]:
-    """The request's UTC bounds; None for a side left "non-specified".
-    """
+    """The request's UTC bounds; None for a side left "non-specified"."""
     # to_utc_bounds needs both sides, so an open side is filled, then dropped.
     start, end = to_utc_bounds(*resolve_non_specified_dates(start_date, end_date))
     return (

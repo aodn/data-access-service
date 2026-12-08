@@ -41,14 +41,18 @@ def client():
         c.execute(f"ATTACH ':memory:' AS {cfg.catalog_name}")
         c.execute(f"CREATE SCHEMA {cfg.catalog_name}.{cfg.namespace}")
         c.execute(f"CREATE SCHEMA {cfg.catalog_name}.{cfg.s3_metadata_namespace}")
-        c.execute(f"""CREATE TABLE {c.qualified_table} (
+        c.execute(
+            f"""CREATE TABLE {c.qualified_table} (
                 metadata_uuid VARCHAR, bucket VARCHAR, key VARCHAR,
                 version_id VARCHAR, format VARCHAR,
                 time_coverage_start VARCHAR, time_coverage_end VARCHAR,
                 geospatial_lat_min DOUBLE, geospatial_lat_max DOUBLE,
-                geospatial_lon_min DOUBLE, geospatial_lon_max DOUBLE)""")
-        c.execute(f"""CREATE TABLE {c.qualified_s3_metadata_table} (
-                bucket VARCHAR, key VARCHAR, version_id VARCHAR, size BIGINT)""")
+                geospatial_lon_min DOUBLE, geospatial_lon_max DOUBLE)"""
+        )
+        c.execute(
+            f"""CREATE TABLE {c.qualified_s3_metadata_table} (
+                bucket VARCHAR, key VARCHAR, version_id VARCHAR, size BIGINT)"""
+        )
         yield c
 
 
