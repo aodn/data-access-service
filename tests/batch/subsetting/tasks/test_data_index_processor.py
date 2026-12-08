@@ -9,6 +9,7 @@ from unittest.mock import MagicMock
 
 import pandas as pd
 import pytest
+from data_access_service.utils.format_utils import OutputFormat
 from scipy.io import netcdf_file
 
 from data_access_service.batch.subsetting.tasks import data_index_processor
@@ -248,7 +249,7 @@ def test_original_netcdf_archive(monkeypatch, aws, tmp_path):
         return {"Body": io.BytesIO(objects[(Bucket, Key)])}
 
     def upload(path, bucket, key):
-        assert key == "job-1/SRS_Altimetry-original-netcdfs.zip"
+        assert key == "job-1/SRS_Altimetry.zip"
         shutil.copyfile(path, tmp_path / "originals.zip")
         return LIST_URL
 
@@ -258,9 +259,10 @@ def test_original_netcdf_archive(monkeypatch, aws, tmp_path):
     DataIndexProcessor(job_id="job-1", subset_request=request).process()
 
     with zipfile.ZipFile(tmp_path / "originals.zip") as archive:
-        assert archive.namelist() == [f"{bucket}/{key}" for bucket, key in objects]
-        for (bucket, key), data in objects.items():
-            assert archive.read(f"{bucket}/{key}") == data
+        # Flat: only the file name, no bucket or key folders; clashes get _1.
+        assert archive.namelist() == ["a file.nc", "a file_1.nc"]
+        for name, data in zip(archive.namelist(), objects.values()):
+            assert archive.read(name) == data
     assert aws.s3.get_object.call_count == 2
     aws.send_email.assert_called_once()
     assert LIST_URL in aws.send_email.call_args.kwargs["html_body"]

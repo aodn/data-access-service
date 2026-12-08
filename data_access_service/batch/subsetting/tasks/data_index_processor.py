@@ -136,9 +136,12 @@ class DataIndexProcessor:
 
     def __upload_archive(self, files: List[DataIndexFile]) -> str:
         originals = self.subset_request.output_format == OutputFormat.NETCDF
-        suffix = "original-netcdfs" if originals else "file-list"
         compression = zipfile.ZIP_STORED if originals else zipfile.ZIP_DEFLATED
-        base_name = f"{self.subset_request.download_base_name(self.uuid)}-{suffix}"
+        base_name = self.subset_request.download_base_name(self.uuid)
+        if not originals:
+            # The netcdf zip is named after the title alone, as on the
+            # cloud-optimised path; only the file list needs telling apart.
+            base_name = f"{base_name}-file-list"
         bucket_name = self.config.get_subsetting_bucket_name()
         s3_key = f"{self.job_id}/{base_name}.zip"
 
@@ -155,23 +158,32 @@ class DataIndexProcessor:
     def __write_originals(
         self, zf: zipfile.ZipFile, files: List[DataIndexFile]
     ) -> None:
-        seen = set()
+        seen_sources = set()
+        used_names = set()
         for file in files:
-            name = f"{file.bucket}/{file.key}"
-            if name in seen:
+            origin = (file.bucket, file.key)
+            if origin in seen_sources:
                 continue
-            if (
-                "\\" in name
-                or "\x00" in name
-                or any(part in ("", ".", "..") for part in name.split("/"))
-            ):
+            # Only the .nc file name goes in the zip, no bucket or key folders.
+            name = file.key.rsplit("/", 1)[-1]
+            if "\\" in name or "\x00" in name or name in ("", ".", ".."):
                 raise ValueError(f"Unsafe ZIP member name: {name!r}")
+            # Different folders can hold the same file name; keep both.
+            if name in used_names:
+                stem, dot, ext = name.rpartition(".")
+                if not dot:
+                    stem, ext = name, ""
+                counter = 1
+                while name in used_names:
+                    name = f"{stem}_{counter}{dot}{ext}"
+                    counter += 1
             response = self.aws.s3.get_object(Bucket=file.bucket, Key=file.key)
             with closing(response["Body"]) as source, zf.open(
                 name, "w", force_zip64=True
             ) as member:
                 shutil.copyfileobj(source, member, length=1024 * 1024)
-            seen.add(name)
+            seen_sources.add(origin)
+            used_names.add(name)
 
     def __write_file_list(
         self, zf: zipfile.ZipFile, files: List[DataIndexFile], base_name: str
