@@ -12,10 +12,8 @@ import zipfile
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Optional
 from urllib.parse import quote
-
-import pandas as pd
 
 from data_access_service import init_log, Config
 from data_access_service.core.AWSHelper import AWSHelper
@@ -24,14 +22,11 @@ from data_access_service.core.duckdbclients.dataindexclients import (
 )
 from data_access_service.core.data_index_files import (
     ORIGINAL_NETCDF_KEY,
+    data_index_time_window,
     find_data_index_files,
 )
 from data_access_service.models.data_index_types import DataIndexFile
-from data_access_service.models.subset_request import NON_SPECIFIED, SubsetRequest
-from data_access_service.utils.date_time_utils import (
-    resolve_non_specified_dates,
-    to_utc_bounds,
-)
+from data_access_service.models.subset_request import SubsetRequest
 from data_access_service.utils.email_templates.download_email import (
     get_finish_download_email_html_body,
 )
@@ -115,25 +110,10 @@ class DataIndexProcessor:
             ),
         )
 
-    def __time_range(
-        self,
-    ) -> Tuple[Optional[pd.Timestamp], Optional[pd.Timestamp]]:
-        """The request's UTC bounds; None for a side left "non-specified".
-
-        No bound on that side, so no file is dropped there: the default
-        1970..today would drop older files (e.g. NRS data from 1944).
-        """
-        start_date = self.subset_request.start_date
-        end_date = self.subset_request.end_date
-        # to_utc_bounds needs both sides, so an open side is filled, then dropped.
-        start, end = to_utc_bounds(*resolve_non_specified_dates(start_date, end_date))
-        return (
-            None if start_date == NON_SPECIFIED else start,
-            None if end_date == NON_SPECIFIED else end,
-        )
-
     def __find_files(self) -> List[DataIndexFile]:
-        start, end = self.__time_range()
+        start, end = data_index_time_window(
+            self.subset_request.start_date, self.subset_request.end_date
+        )
         memory_limit = self.config.get_data_index_config().batch_memory_limit
         with DataIndexDuckDBClient(memory_limit=memory_limit) as client:
             files = find_data_index_files(

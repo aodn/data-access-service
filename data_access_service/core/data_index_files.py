@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
+from data_access_service.core.constants import NON_SPECIFIED
 from data_access_service.core.descriptor import Coordinate, TimeRange
 from data_access_service.core.duckdbclients.dataindexclients import (
     DataIndexDuckDBClient,
@@ -23,6 +24,10 @@ from data_access_service.models.data_index_types import (
     DataIndexProperties,
     DataIndexFile,
     DataIndexSizeSummary,
+)
+from data_access_service.utils.date_time_utils import (
+    resolve_non_specified_dates,
+    to_utc_bounds,
 )
 
 # Value of the table's ``format`` column for a NetCDF file.
@@ -190,6 +195,19 @@ def list_data_index_coverage(
         )
         for uuid, day_min, day_max, lat_min, lat_max, lon_min, lon_max in rows
     }
+
+
+def data_index_time_window(
+    start_date: str, end_date: str
+) -> tuple[Optional[pd.Timestamp], Optional[pd.Timestamp]]:
+    """The request's UTC bounds; None for a side left "non-specified".
+    """
+    # to_utc_bounds needs both sides, so an open side is filled, then dropped.
+    start, end = to_utc_bounds(*resolve_non_specified_dates(start_date, end_date))
+    return (
+        None if start_date == NON_SPECIFIED else start,
+        None if end_date == NON_SPECIFIED else end,
+    )
 
 
 def find_data_index_files(
