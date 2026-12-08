@@ -1,13 +1,15 @@
-"""DataIndexProcessor: query result -> zipped CSV file list + email."""
+"""Exercise the CSV list and original-file archives produced by the Batch worker."""
 
 import csv
 import io
+import shutil
 import zipfile
 from dataclasses import replace
 from unittest.mock import MagicMock
 
 import pandas as pd
 import pytest
+from scipy.io import netcdf_file
 
 from data_access_service.batch.subsetting.tasks import data_index_processor
 from data_access_service.batch.subsetting.tasks.data_index_processor import (
@@ -44,7 +46,7 @@ def _request(keys=("*",)):
         start_date="2020-01-01",
         end_date="2020-01-31",
         recipient="user@example.com",
-        output_format="netcdf",
+        output_format="csv",
         collection_title="SRS Altimetry",
     )
 
@@ -229,3 +231,50 @@ def test_no_title_names_the_list_after_the_uuid(monkeypatch, aws):
     DataIndexProcessor(job_id="job-1", subset_request=request).process()
 
     assert _uploaded_keys(aws) == [f"job-1/{UUID}-file-list.zip"]
+
+
+def test_original_netcdf_archive(monkeypatch, aws, tmp_path):
+    second = replace(FILE, key="IMOS/other/a file.nc")
+    _found(monkeypatch, [FILE, second, FILE])
+    objects = {}
+    for value, file in enumerate([FILE, second]):
+        path = tmp_path / f"{value}.nc"
+        with netcdf_file(path, "w") as dataset:
+            dataset.createDimension("sample", 1)
+            dataset.createVariable("value", "i", ("sample",))[:] = [value]
+        objects[(file.bucket, file.key)] = path.read_bytes()
+
+    def read_source(Bucket, Key):
+        return {"Body": io.BytesIO(objects[(Bucket, Key)])}
+
+    def upload(path, bucket, key):
+        assert key == "job-1/SRS_Altimetry-original-netcdfs.zip"
+        shutil.copyfile(path, tmp_path / "originals.zip")
+        return LIST_URL
+
+    aws.s3.get_object.side_effect = read_source
+    aws.upload_file_to_s3.side_effect = upload
+    request = replace(_request([ORIGINAL_NETCDF_KEY]), output_format="netcdf")
+    DataIndexProcessor(job_id="job-1", subset_request=request).process()
+
+    with zipfile.ZipFile(tmp_path / "originals.zip") as archive:
+        assert archive.namelist() == [f"{bucket}/{key}" for bucket, key in objects]
+        for (bucket, key), data in objects.items():
+            assert archive.read(f"{bucket}/{key}") == data
+    assert aws.s3.get_object.call_count == 2
+    aws.send_email.assert_called_once()
+    assert LIST_URL in aws.send_email.call_args.kwargs["html_body"]
+
+
+def test_source_failure_does_not_publish_partial_archive(monkeypatch, aws):
+    _found(monkeypatch, [FILE, replace(FILE, key="other.nc")])
+    first = io.BytesIO(b"first object")
+    aws.s3.get_object.side_effect = [{"Body": first}, OSError("source unavailable")]
+    request = replace(_request([ORIGINAL_NETCDF_KEY]), output_format="netcdf")
+
+    with pytest.raises(OSError, match="source unavailable"):
+        DataIndexProcessor(job_id="job-1", subset_request=request).process()
+
+    assert first.closed
+    aws.upload_file_to_s3.assert_not_called()
+    aws.send_email.assert_not_called()

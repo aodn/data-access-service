@@ -103,7 +103,7 @@ def _init(
         ),
     )
 
-    # Step 2: The data-index key gets the list of data-index files.
+    # Step 2: Handle requests for original files and file lists.
     # Check the key only: a collection on the skip_co list has CO data too.
     if ORIGINAL_NETCDF_KEY in parsed_subset_request.keys:
         run_data_index_download(job_id_of_init, parsed_subset_request)
@@ -367,6 +367,5 @@ def run_zarr_subset(
 
 
 def run_data_index_download(job_id: str, request: SubsetRequest) -> None:
-    """Email the list of the collection's data-index files that match
-    the request. For a request with the data-index key."""
+    """Deliver matching original files or their link list for a data-index request."""
     DataIndexProcessor(job_id=job_id, subset_request=request).process()
