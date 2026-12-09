@@ -51,7 +51,7 @@ sites:
     threads: 2
     region: "ap-southeast-2"
     reload_interval_hours: 2
-# S3 Tables bucket "data-index", namespace collection_mapping, table live.
+# S3 Tables bucket "data-index". The collection-mapping tables share a namespace.
 # https://ap-southeast-2.console.aws.amazon.com/s3/table-buckets/bucket/data-index/namespace/collection_mapping/table/live
 data_index:
   config:
@@ -59,11 +59,12 @@ data_index:
     table_bucket: "data-index"
     namespace: "collection_mapping"
     table_name: "live"
+    original_files_table_name: "live_v3"
     s3_metadata_namespace: "s3_metadata"
     s3_metadata_table_name: "live"
     table_bucket_arn: "arn:aws:s3tables:ap-southeast-2:704910415367:bucket/data-index"
     catalog_name: "data_index"
-    memory_limit: "256MB"
+    memory_limit: "512MB"
     # Batch job needs larger memory: Argo (~4.35M files) OOM at 256MB
     batch_memory_limit: "2GB"
     threads: 2

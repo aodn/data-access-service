@@ -16,6 +16,17 @@ class DataIndexFile:
     lat_max: float | None
     lon_min: float | None
     lon_max: float | None
+    # Object size in bytes from the original-file mapping, None when unknown.
+    size: int | None = None
+
+
+@dataclass(frozen=True)
+class DataIndexSizeSummary:
+    """Aggregate size of files matching the request."""
+
+    file_count: int
+    total_size: int  # Sum of known sizes, 0 when none.
+    missing_size_count: int  # Matched files whose size is NULL.
 
 
 @dataclass(frozen=True)
@@ -44,6 +55,7 @@ class DataIndexConfig:
     table_bucket: str
     namespace: str
     table_name: str
+    original_files_table_name: str
     # The live inventory of the files (one row per current file version).
     s3_metadata_namespace: str
     s3_metadata_table_name: str

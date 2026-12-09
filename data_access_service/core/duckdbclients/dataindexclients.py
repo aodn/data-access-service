@@ -17,7 +17,7 @@ import boto3
 
 
 class DataIndexDuckDBClient(DuckDBClient):
-    """Reads the collection-mapping table in the data-index S3 Tables bucket.
+    """Reads collection mappings and the live file inventory from S3 Tables.
 
     One in-memory connection. Each :meth:`execute` uses its own cursor.
     The catalog is attached once. The S3 secret is unscoped because table
@@ -73,6 +73,15 @@ class DataIndexDuckDBClient(DuckDBClient):
         return ".".join(
             quote_ident(part)
             for part in (cfg.catalog_name, cfg.namespace, cfg.table_name)
+        )
+
+    @property
+    def qualified_original_files_table(self) -> str:
+        """``catalog.namespace.table`` for the original NetCDF mapping and sizes."""
+        cfg = self._config
+        return ".".join(
+            quote_ident(part)
+            for part in (cfg.catalog_name, cfg.namespace, cfg.original_files_table_name)
         )
 
     @property

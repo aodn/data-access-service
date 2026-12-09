@@ -43,6 +43,8 @@ from data_access_service.utils.date_time_utils import time_it
 from data_access_service.utils.format_utils import SUPPORTED_OUTPUT_FORMATS
 from data_access_service.core.estimation_index import sidecar_extent_provider
 from data_access_service.core.size_estimation import estimate_single_key_size
+from data_access_service.core.data_index_files import ORIGINAL_NETCDF_KEY
+from data_access_service.core.data_index_estimation import estimate_original_netcdfs
 from data_access_service.utils.subset_request_resolver import resolve_subset_request
 from data_access_service.core.descriptor import Depth, Descriptor, Coordinate
 from data_access_service.utils.parquet_filter import (
@@ -1302,7 +1304,8 @@ class API(BaseAPI):
         Estimate the total download size across one or more keys of a dataset.
 
         The request is interpreted by the same resolve_subset_request the batch
-        download uses (key expansion, date defaults + extent trim, bboxes)
+        download uses (key expansion, date defaults + extent trim, bboxes), or
+        for original_netcdfs keys, by estimate_original_netcdfs.
 
         A key that cannot produce output_format (e.g. geotiff on non-gridded
         data, csv on a zarr key) is skipped and reported in the notes instead
@@ -1329,6 +1332,11 @@ class API(BaseAPI):
             raise ValueError(
                 f"output_format must be one of {sorted(SUPPORTED_OUTPUT_FORMATS)}, "
                 f"got '{output_format}'"
+            )
+
+        if keys is not None and ORIGINAL_NETCDF_KEY in keys:
+            return estimate_original_netcdfs(
+                uuid, start_date, end_date, multi_polygon, output_format, cancellation
             )
 
         resolved_subset_request = resolve_subset_request(
