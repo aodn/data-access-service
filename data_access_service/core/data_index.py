@@ -77,11 +77,12 @@ def init_client() -> None:
 
 def close_client() -> None:
     """Close the shared client (called from the lifespan shutdown)."""
-    global _client, _spatial_loaded
+    global _client, _spatial_loaded, _data_index_properties
     with _client_lock:
         client = _client
         _client = None
         _spatial_loaded = False
+        _data_index_properties = None
     if client is not None:
         client.close()
 
@@ -192,9 +193,11 @@ def get_time_extent_for_uuid(uuid: str) -> TimeExtent:
 
 
 def load_data_index_coverage() -> None:
-    """Read the data-index uuids and their coverage into memory."""
+    """Load collection coverage and the original NetCDF estimate snapshot."""
     global _data_index_properties
-    properties = data_index_files.list_data_index_coverage(_get_client())
+    client = _get_client()
+    properties = data_index_files.list_data_index_coverage(client)
+    data_index_files.load_data_index_estimate_cache(client)
     _data_index_properties = properties
     log.info("Loaded %d data-index uuids", len(properties))
 

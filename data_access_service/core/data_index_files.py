@@ -1,9 +1,8 @@
 """Find the data-index files of a collection in the data-index S3 Tables.
 
-The collection-mapping table has one row per file version, with its collection
-uuid, time range and bounding box. It also keeps old versions and deleted
-files, so we join the live file inventory to keep the current files only.
-We pick whole files that overlap the request; the files are not cut.
+The original-file mapping supplies collection UUIDs, time ranges, bounding
+boxes and file sizes. We join the live file inventory to select current
+versions and return whole files that overlap the request.
 
 A collection has one key for its data-index files: ORIGINAL_NETCDF_KEY.
 The table's physical_dataset_id is not used: the data team says it is a
@@ -37,6 +36,11 @@ NETCDF_FORMAT = "nc"
 # name of a cloud-optimised collection.
 ORIGINAL_NETCDF_KEY = "original_netcdfs"
 
+_ESTIMATE_CACHE_TABLE = "memory.main.original_netcdf_estimate_files"
+_SIZE_AGGREGATES = (
+    "count(*), coalesce(sum(size), 0), count(*) FILTER (WHERE size IS NULL)"
+)
+
 
 def _time_sql(column: str) -> str:
     """Parse the time text. It comes in several formats, so try two parsers.
@@ -49,41 +53,22 @@ def _time_sql(column: str) -> str:
     )
 
 
-def _files_sql(
-    table: str, live_table: Optional[str] = None, key_prefix: bool = False
-) -> str:
-    """CTE ``f``: the NetCDF rows of one uuid, with parsed times.
-
-    With ``live_table``, an inner join drops old versions and deleted files.
-    When ``key_prefix`` is True (requires ``live_table``), adds two params for
-    key range filtering. Binds uuid, format, and optionally key bounds.
-    Column order matches DataIndexFile.
-    """
-    if key_prefix and not live_table:
-        raise ValueError("key_prefix requires live_table")
-
-    join = (
-        f"JOIN {live_table} s ON s.bucket = m.bucket AND s.key = m.key"
-        " AND s.version_id = m.version_id"
-        if live_table
-        else ""
-    )
-    key_filter = " AND s.key >= ? AND s.key < ?" if key_prefix else ""
-    size_col = "s.size AS size" if live_table else "NULL::BIGINT AS size"
-
+def _current_files_sql(client: DataIndexDuckDBClient, predicate: str) -> str:
+    """CTE ``f`` with current NetCDF files and parsed times. Binds format first."""
     return f"""
         WITH f AS (
-            SELECT m.bucket, m.key,
+            SELECT m.metadata_uuid, m.bucket, m.key,
                    {_time_sql("m.time_coverage_start")} AS t_start,
                    {_time_sql("m.time_coverage_end")} AS t_end,
                    m.geospatial_lat_min AS lat_min,
                    m.geospatial_lat_max AS lat_max,
                    m.geospatial_lon_min AS lon_min,
                    m.geospatial_lon_max AS lon_max,
-                   {size_col}
-            FROM {table} m
-            {join}
-            WHERE m.metadata_uuid = ? AND m.format = ?{key_filter}
+                   m.size
+            FROM {client.qualified_original_files_table} m
+            JOIN {client.qualified_s3_metadata_table} s
+              ON s.bucket = m.bucket AND s.key = m.key AND s.version_id = m.version_id
+            WHERE m.format = ? AND {predicate}
         )
     """
 
@@ -226,11 +211,13 @@ def find_data_index_files(
     :param end: the request end; None means no upper time bound
     :param bboxes: the request area; empty or None means no area filter
     """
-    params: List[Any] = [uuid, NETCDF_FORMAT]
-    files_sql = _files_sql(client.qualified_table, client.qualified_s3_metadata_table)
+    params: List[Any] = [NETCDF_FORMAT, uuid]
+    files_sql = _current_files_sql(client, "m.metadata_uuid = ?")
     where = _filter_sql(start, end, bboxes, params)
     rows = client.execute(
-        f"{files_sql} SELECT * FROM f WHERE {where} ORDER BY key",
+        f"{files_sql} "
+        "SELECT bucket, key, t_start, t_end, lat_min, lat_max, lon_min, lon_max, size "
+        f"FROM f WHERE {where} ORDER BY key",
         params,
     ).fetchall()
 
@@ -250,20 +237,47 @@ def summarise_data_index_files(
     When ``key_prefix`` is given, only files whose key starts with that prefix
     are counted (limits the inventory read to keys under that prefix).
     """
-    params: List[Any] = [uuid, NETCDF_FORMAT]
+    params: List[Any] = [NETCDF_FORMAT, uuid]
+    predicate = "m.metadata_uuid = ?"
     if key_prefix is not None:
-        prefix_min, prefix_max = _prefix_bounds(key_prefix)
-        params.extend([prefix_min, prefix_max])
-    files_sql = _files_sql(
-        client.qualified_table,
-        client.qualified_s3_metadata_table,
-        key_prefix=key_prefix is not None,
-    )
+        predicate += " AND s.key >= ? AND s.key < ?"
+        params.extend(_prefix_bounds(key_prefix))
+    files_sql = _current_files_sql(client, predicate)
     where = _filter_sql(start, end, bboxes, params)
     row = client.execute(
-        f"{files_sql} SELECT count(*), coalesce(sum(size), 0), "
-        f"count(*) FILTER (WHERE size IS NULL) FROM f WHERE {where}",
+        f"{files_sql} SELECT {_SIZE_AGGREGATES} FROM f WHERE {where}",
         params,
     ).fetchone()
 
+    return DataIndexSizeSummary(*row)
+
+
+def load_data_index_estimate_cache(client: DataIndexDuckDBClient) -> None:
+    """Load the fields estimates use into an in-memory table shared by cursors."""
+    files_sql = _current_files_sql(client, "m.metadata_uuid IS NOT NULL")
+    client.execute(
+        f"CREATE OR REPLACE TABLE {_ESTIMATE_CACHE_TABLE} AS {files_sql} "
+        "SELECT metadata_uuid, size, t_start, t_end, lat_min, lat_max, lon_min, lon_max "
+        "FROM f",
+        [NETCDF_FORMAT],
+    )
+    # Flush the in-memory table's row groups to apply column compression.
+    client.execute("CHECKPOINT memory")
+
+
+def summarise_cached_data_index_files(
+    client: DataIndexDuckDBClient,
+    uuid: str,
+    start: Optional[pd.Timestamp] = None,
+    end: Optional[pd.Timestamp] = None,
+    bboxes: Optional[List[BoundingBox]] = None,
+) -> DataIndexSizeSummary:
+    """Summarise the matching files from the startup snapshot."""
+    params: List[Any] = [uuid]
+    where = _filter_sql(start, end, bboxes, params)
+    row = client.execute(
+        f"SELECT {_SIZE_AGGREGATES} FROM {_ESTIMATE_CACHE_TABLE} "
+        f"WHERE metadata_uuid = ? AND {where}",
+        params,
+    ).fetchone()
     return DataIndexSizeSummary(*row)

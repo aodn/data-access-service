@@ -1,7 +1,7 @@
-"""Estimate original_netcdfs download size from data-index S3 Tables.
+"""Estimate original_netcdfs download size from the cached data-index files.
 
-The estimate is the sum of S3 object sizes from s3_metadata.live for the files
-the original_netcdfs download selects; no ZIP overhead is included.
+The estimate sums the sizes recorded in the original-file mapping for the
+files the original_netcdfs download selects. It excludes ZIP overhead.
 """
 
 import logging
@@ -12,7 +12,7 @@ from data_access_service.core import data_index
 from data_access_service.core.data_index_files import (
     ORIGINAL_NETCDF_KEY,
     data_index_time_window,
-    summarise_data_index_files,
+    summarise_cached_data_index_files,
 )
 from data_access_service.utils.cancellation import Cancellation, raise_if_client_gone
 from data_access_service.utils.subset_request_resolver import resolve_bboxes
@@ -51,7 +51,7 @@ def estimate_original_netcdfs(
 
     t0 = time.perf_counter()
     client = data_index._get_client()
-    summary = summarise_data_index_files(client, uuid, start, end, bboxes)
+    summary = summarise_cached_data_index_files(client, uuid, start, end, bboxes)
     elapsed = time.perf_counter() - t0
 
     log.info(

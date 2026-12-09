@@ -44,6 +44,10 @@ def client():
                 geospatial_lon_min DOUBLE, geospatial_lon_max DOUBLE)"""
         )
         c.execute(
+            f"""CREATE TABLE {cfg.catalog_name}.{cfg.namespace}.live_v3 AS
+                SELECT *, NULL::BIGINT AS size FROM {c.qualified_table}"""
+        )
+        c.execute(
             f"""CREATE TABLE {c.qualified_s3_metadata_table} (
                 bucket VARCHAR, key VARCHAR, version_id VARCHAR, size BIGINT)"""
         )
@@ -64,15 +68,22 @@ def _insert(
     size=100,
 ):
     """Add a file to the mapping table, and to the live inventory when ``live``."""
+    mapping_row = [uuid, "imos-data", key, version, file_format, start, end, *lat, *lon]
     client.execute(
         f"INSERT INTO {client.qualified_table}"
         " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        [uuid, "imos-data", key, version, file_format, start, end, *lat, *lon],
+        mapping_row,
+    )
+    client.execute(
+        f"INSERT INTO {client.qualified_original_files_table}"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [*mapping_row, size],
     )
     if live:
+        # Inventory sizes differ from mapping sizes, including for NULL mapping sizes.
         client.execute(
             f"INSERT INTO {client.qualified_s3_metadata_table} VALUES (?, ?, ?, ?)",
-            ["imos-data", key, version, size],
+            ["imos-data", key, version, 20_000],
         )
 
 
@@ -191,14 +202,15 @@ def test_open_time_bound_only_filters_the_given_side(client):
 
 def test_leaves_out_old_versions_and_deleted_files(client):
     # The mapping table keeps them; the live inventory does not.
-    _insert(client, "updated.nc", version="v1", live=False)
-    _insert(client, "updated.nc", version="v2")
-    _insert(client, "deleted.nc", live=False)
+    _insert(client, "updated.nc", version="v1", live=False, size=125)
+    _insert(client, "updated.nc", version="v2", size=250)
+    _insert(client, "deleted.nc", live=False, size=500)
 
     files = find_data_index_files(client, UUID, START, END, AREA)
 
     # One row per current file, so no link twice.
     assert _keys(files) == ["updated.nc"]
+    assert files[0].size == 250
 
 
 def test_lists_uuids_with_netcdf_files(client):
@@ -292,7 +304,7 @@ def test_memory_limit_comes_from_the_config_unless_given():
     assert server_limit != batch_limit
 
 
-def test_find_returns_file_size(client):
+def test_find_returns_mapping_file_sizes(client):
     _insert(client, "a.nc", size=100)
     _insert(client, "b.nc", size=250)
     _insert(client, "c.nc", size=None)

@@ -17,7 +17,6 @@ from data_access_service.core.data_index_files import (
     find_data_index_files,
 )
 from data_access_service.core.constants import NON_SPECIFIED
-from data_access_service.models.data_index_types import DataIndexProperties
 from data_access_service.utils.cancellation import Cancellation, ClientGoneError
 from data_access_service.utils.subset_request_resolver import resolve_bboxes
 
@@ -32,7 +31,7 @@ MULTI_POLYGON = '{"type":"MultiPolygon","coordinates":[[[[145,-35],[155,-35],[15
 
 
 @pytest.fixture
-def client():
+def client(monkeypatch):
     """In-memory DuckDB client with data-index tables."""
     cfg = Config.get_config().get_data_index_config()
     with DataIndexDuckDBClient() as c:
@@ -42,28 +41,25 @@ def client():
         c.execute(f"CREATE SCHEMA {cfg.catalog_name}.{cfg.namespace}")
         c.execute(f"CREATE SCHEMA {cfg.catalog_name}.{cfg.s3_metadata_namespace}")
         c.execute(
-            f"""CREATE TABLE {c.qualified_table} (
+            f"""CREATE TABLE {cfg.catalog_name}.{cfg.namespace}.live_v3 (
                 metadata_uuid VARCHAR, bucket VARCHAR, key VARCHAR,
                 version_id VARCHAR, format VARCHAR,
                 time_coverage_start VARCHAR, time_coverage_end VARCHAR,
                 geospatial_lat_min DOUBLE, geospatial_lat_max DOUBLE,
-                geospatial_lon_min DOUBLE, geospatial_lon_max DOUBLE)"""
+                geospatial_lon_min DOUBLE, geospatial_lon_max DOUBLE,
+                size BIGINT)"""
         )
         c.execute(
             f"""CREATE TABLE {c.qualified_s3_metadata_table} (
                 bucket VARCHAR, key VARCHAR, version_id VARCHAR, size BIGINT)"""
         )
+        c.execute(
+            f"""CREATE TABLE {c.qualified_table} AS
+                SELECT * EXCLUDE (size) FROM {c.qualified_original_files_table}"""
+        )
+        monkeypatch.setattr(data_index, "_get_client", lambda: c)
+        monkeypatch.setattr(data_index, "_data_index_properties", None)
         yield c
-
-
-@pytest.fixture
-def known_uuid(client, monkeypatch):
-    """Point data_index at the test client; only UUID is a data-index uuid."""
-    props = DataIndexProperties(href="test://", time=None, lat=None, lng=None)
-    monkeypatch.setattr(data_index, "_get_client", lambda: client)
-    monkeypatch.setattr(
-        data_index, "get_data_index_properties", lambda u: props if u == UUID else None
-    )
 
 
 def _insert(
@@ -80,23 +76,31 @@ def _insert(
     size=100,
 ):
     """Add a file to the mapping table, and to the live inventory when ``live``."""
+    mapping_row = [uuid, "imos-data", key, version, file_format, start, end, *lat, *lon]
     client.execute(
         f"INSERT INTO {client.qualified_table}"
         " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        [uuid, "imos-data", key, version, file_format, start, end, *lat, *lon],
+        mapping_row,
+    )
+    client.execute(
+        f"INSERT INTO {client.qualified_original_files_table}"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [*mapping_row, size],
     )
     if live:
+        # Inventory sizes differ from mapping sizes, including for NULL mapping sizes.
         client.execute(
             f"INSERT INTO {client.qualified_s3_metadata_table} VALUES (?, ?, ?, ?)",
-            ["imos-data", key, version, size],
+            ["imos-data", key, version, 20_000],
         )
 
 
-def test_estimate_matches_find_no_filter(client, known_uuid):
+def test_estimate_matches_find_no_filter(client):
     """Estimate file count and bytes match find_data_index_files with no filter."""
     _insert(client, "file1.nc", size=1000)
     _insert(client, "file2.nc", size=2000)
     _insert(client, "file3.nc", size=3000)
+    data_index.load_data_index_coverage()
 
     result = estimate_original_netcdfs(
         UUID, NON_SPECIFIED, NON_SPECIFIED, None, "netcdf"
@@ -119,7 +123,7 @@ def test_estimate_matches_find_no_filter(client, known_uuid):
     assert "0 files with no size" in result["notes"]
 
 
-def test_estimate_matches_find_with_dates_and_polygon(client, known_uuid):
+def test_estimate_matches_find_with_dates_and_polygon(client):
     """Estimate matches find_data_index_files with date and spatial filters."""
     # Insert files: one inside, one before, one after, one outside area
     _insert(client, "inside.nc", size=1000)
@@ -138,6 +142,7 @@ def test_estimate_matches_find_with_dates_and_polygon(client, known_uuid):
         size=3000,
     )
     _insert(client, "outside_area.nc", lon=(10.0, 20.0), size=4000)
+    data_index.load_data_index_coverage()
 
     result = estimate_original_netcdfs(
         UUID, START_STR, END_STR, MULTI_POLYGON, "netcdf"
@@ -158,7 +163,52 @@ def test_estimate_matches_find_with_dates_and_polygon(client, known_uuid):
     assert result["estimated_uncompressed_bytes"] == 1000
 
 
-def test_non_specified_dates_keep_old_files(client, known_uuid):
+def test_estimates_use_startup_cache_until_reloaded(client):
+    _insert(client, "inside.nc", size=1000)
+    _insert(client, "inside_missing_size.nc", size=None)
+    _insert(client, "outside_area.nc", lon=(10.0, 20.0), size=4000)
+    _insert(
+        client,
+        "outside_dates.nc",
+        start="2020-02-01T00:00:00Z",
+        end="2020-03-01T00:00:00Z",
+        size=2000,
+    )
+    data_index.load_data_index_coverage()
+
+    client.execute(
+        f"UPDATE {client.qualified_original_files_table} SET size = ? WHERE key = ?",
+        [8000, "inside.nc"],
+    )
+    client.execute(
+        f"DELETE FROM {client.qualified_s3_metadata_table} WHERE key = ?",
+        ["outside_area.nc"],
+    )
+
+    unfiltered = estimate_original_netcdfs(
+        UUID, NON_SPECIFIED, NON_SPECIFIED, None, "netcdf"
+    )
+    assert unfiltered["estimated_output_bytes"] == 7000
+    assert unfiltered["per_key"][0]["file_count"] == 4
+
+    filtered = estimate_original_netcdfs(
+        UUID, START_STR, END_STR, MULTI_POLYGON, "netcdf"
+    )
+    assert filtered["estimated_output_bytes"] == 1000
+    assert filtered["per_key"][0]["file_count"] == 2
+    assert filtered["per_key"][0]["missing_size_count"] == 1
+
+    data_index.load_data_index_coverage()
+    cfg = Config.get_config().get_data_index_config()
+    client.execute(f"DETACH {cfg.catalog_name}")
+
+    reloaded = estimate_original_netcdfs(UUID, START_STR, END_STR, None, "netcdf")
+    assert reloaded["estimated_output_bytes"] == 8000
+    assert reloaded["per_key"][0]["file_count"] == 2
+    assert reloaded["per_key"][0]["missing_size_count"] == 1
+
+
+def test_non_specified_dates_keep_old_files(client):
     """NON_SPECIFIED dates keep a file with old time coverage (e.g. 1944)."""
     _insert(
         client,
@@ -168,6 +218,7 @@ def test_non_specified_dates_keep_old_files(client, known_uuid):
         size=5000,
     )
     _insert(client, "recent.nc", size=1000)
+    data_index.load_data_index_coverage()
 
     # With NON_SPECIFIED, both sides are open
     result = estimate_original_netcdfs(
@@ -179,9 +230,10 @@ def test_non_specified_dates_keep_old_files(client, known_uuid):
     assert result["estimated_uncompressed_bytes"] == 6000
 
 
-def test_unknown_uuid_returns_none(client, known_uuid):
+def test_unknown_uuid_returns_none(client):
     """Unknown uuid returns None."""
     _insert(client, "file.nc", size=1000)
+    data_index.load_data_index_coverage()
 
     result = estimate_original_netcdfs(
         UNKNOWN_UUID, NON_SPECIFIED, NON_SPECIFIED, None, "netcdf"
@@ -190,9 +242,10 @@ def test_unknown_uuid_returns_none(client, known_uuid):
     assert result is None
 
 
-def test_non_netcdf_format_raises_valueerror(client, known_uuid):
+def test_non_netcdf_format_raises_valueerror(client):
     """output_format != 'netcdf' raises ValueError."""
     _insert(client, "file.nc", size=1000)
+    data_index.load_data_index_coverage()
 
     with pytest.raises(ValueError) as exc_info:
         estimate_original_netcdfs(UUID, NON_SPECIFIED, NON_SPECIFIED, None, "csv")
@@ -201,10 +254,11 @@ def test_non_netcdf_format_raises_valueerror(client, known_uuid):
     assert "original_netcdfs" in str(exc_info.value)
 
 
-def test_result_has_top_level_and_per_key_fields(client, known_uuid):
+def test_result_has_top_level_and_per_key_fields(client):
     """Result has top-level estimated_output_bytes and per_key extras."""
     _insert(client, "file1.nc", size=1000)
     _insert(client, "file2.nc", size=None)  # missing size
+    data_index.load_data_index_coverage()
 
     result = estimate_original_netcdfs(
         UUID, NON_SPECIFIED, NON_SPECIFIED, None, "netcdf"
@@ -229,9 +283,10 @@ def test_result_has_top_level_and_per_key_fields(client, known_uuid):
     assert "1 files with no size" in result["notes"]
 
 
-def test_cancelled_cancellation_raises_client_gone_error(client, known_uuid):
+def test_cancelled_cancellation_raises_client_gone_error(client):
     """A cancelled Cancellation raises ClientGoneError before querying."""
     _insert(client, "file.nc", size=1000)
+    data_index.load_data_index_coverage()
 
     cancellation = Cancellation()
     cancellation.cancel()
@@ -276,9 +331,13 @@ def test_time_window_both_given():
 # Test API dispatch
 
 
-def test_api_estimate_dispatches_to_original_netcdfs(client, known_uuid, monkeypatch):
-    """API.estimate_datasets_size dispatches to estimate_original_netcdfs for original_netcdfs key."""
-    _insert(client, "file.nc", size=1000)
+def test_api_estimate_uses_mapping_sizes_for_current_original_netcdfs(
+    client, monkeypatch
+):
+    _insert(client, "file.nc", version="v1", live=False, size=3000)
+    _insert(client, "file.nc", version="v2", size=1000)
+    _insert(client, "unknown_size.nc", size=None)
+    data_index.load_data_index_coverage()
 
     def mock_resolve(*args, **kwargs):
         raise AssertionError("resolve_subset_request should not be called")
@@ -293,3 +352,6 @@ def test_api_estimate_dispatches_to_original_netcdfs(client, known_uuid, monkeyp
     assert result is not None
     assert result["keys"] == [ORIGINAL_NETCDF_KEY]
     assert result["estimated_uncompressed_bytes"] == 1000
+    assert result["estimated_output_bytes"] == 1000
+    assert result["per_key"][0]["file_count"] == 2
+    assert result["per_key"][0]["missing_size_count"] == 1

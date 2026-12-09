@@ -16,7 +16,7 @@ class DataIndexFile:
     lat_max: float | None
     lon_min: float | None
     lon_max: float | None
-    # Object size in bytes from the live inventory, None when the inventory has none.
+    # Object size in bytes from the original-file mapping, None when unknown.
     size: int | None = None
 
 
@@ -55,6 +55,7 @@ class DataIndexConfig:
     table_bucket: str
     namespace: str
     table_name: str
+    original_files_table_name: str
     # The live inventory of the files (one row per current file version).
     s3_metadata_namespace: str
     s3_metadata_table_name: str
