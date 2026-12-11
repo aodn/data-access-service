@@ -27,7 +27,19 @@ from data_access_service.sites.sites_repository import (
 
 Repo = MooringEstuarineWaterQualityRepository
 PRODUCT = "mooring-estuarine-water-quality"
-VALUE_COLUMNS = ("TEMP", "PSAL", "CPHL", "DOXS", "FDOM", "PHYCO", "TURB", "FLUSI")
+VALUE_COLUMNS = (
+    "TEMP",
+    "PSAL",
+    "CPHL",
+    "DOXS",
+    "FDOM",
+    "PHYCO",
+    "TURB",
+    "FLUSI",
+    "FLU670",
+    "FLU690",
+    "CPHL_PPB",
+)
 
 
 @pytest.fixture
@@ -40,8 +52,8 @@ def session(monkeypatch):
 
 SONDE = "EXO2-SONDE"
 CAD = "HAI-AHIW2A-CAD"
-SONDE_VARS = set(VALUE_COLUMNS) - {"FLUSI"}
-CAD_VARS = {"TEMP", "FLUSI"}
+CAD_VARS = {"TEMP", "FLUSI", "FLU670", "FLU690", "CPHL_PPB"}
+SONDE_VARS = set(VALUE_COLUMNS) - (CAD_VARS - {"TEMP"})
 
 
 def _filename(site: str, instrument: str) -> str:
