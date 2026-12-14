@@ -9,6 +9,7 @@ from unittest.mock import MagicMock
 
 import pandas as pd
 import pytest
+from botocore import UNSIGNED
 from data_access_service.utils.format_utils import OutputFormat
 from scipy.io import netcdf_file
 
@@ -53,7 +54,14 @@ def _request(keys=("*",)):
 
 
 @pytest.fixture
-def aws(monkeypatch):
+def public_s3(monkeypatch):
+    client = MagicMock()
+    monkeypatch.setattr(data_index_processor, "boto3", client)
+    return client.client.return_value
+
+
+@pytest.fixture
+def aws(monkeypatch, public_s3):
     aws = MagicMock()
     monkeypatch.setattr(data_index_processor, "AWSHelper", lambda: aws)
     # No S3 Table in tests.
@@ -234,7 +242,7 @@ def test_no_title_names_the_list_after_the_uuid(monkeypatch, aws):
     assert _uploaded_keys(aws) == [f"job-1/{UUID}-file-list.zip"]
 
 
-def test_original_netcdf_archive(monkeypatch, aws, tmp_path):
+def test_original_netcdf_archive(monkeypatch, aws, public_s3, tmp_path):
     second = replace(FILE, key="IMOS/other/a file.nc")
     _found(monkeypatch, [FILE, second, FILE])
     objects = {}
@@ -253,7 +261,7 @@ def test_original_netcdf_archive(monkeypatch, aws, tmp_path):
         shutil.copyfile(path, tmp_path / "originals.zip")
         return LIST_URL
 
-    aws.s3.get_object.side_effect = read_source
+    public_s3.get_object.side_effect = read_source
     aws.upload_file_to_s3.side_effect = upload
     request = replace(_request([ORIGINAL_NETCDF_KEY]), output_format="netcdf")
     DataIndexProcessor(job_id="job-1", subset_request=request).process()
@@ -263,15 +271,18 @@ def test_original_netcdf_archive(monkeypatch, aws, tmp_path):
         assert archive.namelist() == ["a file.nc", "a file_1.nc"]
         for name, data in zip(archive.namelist(), objects.values()):
             assert archive.read(name) == data
-    assert aws.s3.get_object.call_count == 2
+    config = data_index_processor.boto3.client.call_args.kwargs["config"]
+    assert config.signature_version is UNSIGNED
+    aws.s3.get_object.assert_not_called()
+    assert public_s3.get_object.call_count == 2
     aws.send_email.assert_called_once()
     assert LIST_URL in aws.send_email.call_args.kwargs["html_body"]
 
 
-def test_source_failure_does_not_publish_partial_archive(monkeypatch, aws):
+def test_source_failure_does_not_publish_partial_archive(monkeypatch, aws, public_s3):
     _found(monkeypatch, [FILE, replace(FILE, key="other.nc")])
     first = io.BytesIO(b"first object")
-    aws.s3.get_object.side_effect = [{"Body": first}, OSError("source unavailable")]
+    public_s3.get_object.side_effect = [{"Body": first}, OSError("source unavailable")]
     request = replace(_request([ORIGINAL_NETCDF_KEY]), output_format="netcdf")
 
     with pytest.raises(OSError, match="source unavailable"):

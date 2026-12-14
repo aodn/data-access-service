@@ -19,6 +19,10 @@ from pathlib import Path
 from typing import List, Optional
 from urllib.parse import quote
 
+import boto3
+from botocore import UNSIGNED
+from botocore.config import Config as BotoConfig
+
 from data_access_service import init_log, Config
 from data_access_service.core.AWSHelper import AWSHelper
 from data_access_service.core.duckdbclients.dataindexclients import (
@@ -66,6 +70,9 @@ class DataIndexProcessor:
         self.subset_request = subset_request
         # The indexed files sit in the same region as the index.
         self.region = self.config.get_data_index_config().region
+        self.public_s3 = boto3.client(
+            "s3", region_name=self.region, config=BotoConfig(signature_version=UNSIGNED)
+        )
 
     @property
     def uuid(self) -> str:
@@ -177,7 +184,7 @@ class DataIndexProcessor:
                 while name in used_names:
                     name = f"{stem}_{counter}{dot}{ext}"
                     counter += 1
-            response = self.aws.s3.get_object(Bucket=file.bucket, Key=file.key)
+            response = self.public_s3.get_object(Bucket=file.bucket, Key=file.key)
             with closing(response["Body"]) as source, zf.open(
                 name, "w", force_zip64=True
             ) as member:
