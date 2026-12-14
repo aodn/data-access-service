@@ -379,7 +379,11 @@ class MooringEstuarineWaterQualityRepository(ParquetRepository):
         "FDOM",
         "PHYCO",
         "TURB",
+        # FLUSI, FLU670, FLU690 and CPHL_PPB: instrument HAI-AHIW2A-CAD only.
         "FLUSI",
+        "FLU670",
+        "FLU690",
+        "CPHL_PPB",
     )
     # QARTOD flags: 1 pass, 2 not evaluated, 3 questionable, 4 bad, 9 missing
     value_columns_quality_control_columns: ClassVar[tuple[str, ...]] = (
@@ -391,6 +395,9 @@ class MooringEstuarineWaterQualityRepository(ParquetRepository):
         "PHYCO_quality_control",
         "TURB_quality_control",
         "FLUSI_quality_control",
+        "FLU670_quality_control",
+        "FLU690_quality_control",
+        "CPHL_PPB_quality_control",
     )
     # SA sites have two instruments at one depth; the instrument is only in the filename,
     # e.g. "..._FV00_SACM-BOS-20260220_EXO2-SONDE.nc" -> "EXO2-SONDE".
