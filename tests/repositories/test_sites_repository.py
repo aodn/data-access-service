@@ -336,3 +336,40 @@ def test_site_details_nulls_bad_quality_values_only(session, qc_rows):
     # QC columns themselves aren't exposed in the output
     assert "TEMP_quality_control" not in rows.columns
     assert "PSAL_quality_control" not in rows.columns
+
+
+# --- site_details against an older snapshot ----------------------------------
+
+
+def test_site_details_missing_value_column_returns_null(session, qc_rows):
+    # Snapshot written before PSAL (and its QC column) were added.
+    repo = _QcRepo(session)
+    _materialize(repo, qc_rows.drop(columns=["PSAL", "PSAL_quality_control"]))
+    rows = repo.site_details("A")
+
+    assert list(rows["TEMP"].isna()) == [False, True, False]
+    assert rows["PSAL"].isna().all()
+    assert len(rows) == 3
+
+
+def test_site_details_missing_qc_column_returns_null(session, qc_rows):
+    # Value present but its QC flag isn't, so it can't be checked: NULL.
+    repo = _QcRepo(session)
+    _materialize(repo, qc_rows.drop(columns=["PSAL_quality_control"]))
+    rows = repo.site_details("A")
+
+    assert rows["PSAL"].isna().all()
+    assert list(rows["TEMP"].isna()) == [False, True, False]
+
+
+def test_site_details_missing_column_gives_empty_series(session, qc_rows):
+    from data_access_service.core.routes import helpers  # noqa: F401  (import cycle)
+    from data_access_service.sites.site_feature_service import SiteFeatureService
+
+    repo = _QcRepo(session)
+    _materialize(repo, qc_rows.drop(columns=["PSAL", "PSAL_quality_control"]))
+    feature = SiteFeatureService(repo).site_details("A", None, None)
+
+    depth = feature["properties"]["NOMINAL_DEPTH_10"]
+    assert depth["PSAL"] == []
+    assert len(depth["TEMP"]) == 2
