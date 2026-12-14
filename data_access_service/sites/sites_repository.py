@@ -268,26 +268,48 @@ class ParquetRepository(ABC):
         ).fetchone()
         return value
 
+    def _table_columns(self) -> set[str]:
+        """Column names of ``table`` as it is now (table or snapshot view)."""
+        rows = self.session.execute(
+            f"DESCRIBE SELECT * FROM {quote_ident(self.table)}"
+        ).fetchall()
+        return {row[0] for row in rows}
+
     def site_details(self, site: str, start: str | None = None, end: str | None = None):
         """One site's rows in ``[start, end]`` (optional, inclusive), sorted by group then time.
 
         Returns time, location, group and value columns. A value whose QC flag
         isn't 1 is set to NULL; the rest of the row is kept.
+
+        A value column missing from the table, or whose QC column is missing,
+        comes back as all NULL. This happens when the snapshot was written by
+        an older release with fewer value columns.
         """
         required = [self.time_column, self.latitude_column, self.longitude_column]
         required += [c for c in self.group_columns if c not in required]
         qc_map = self.value_quality_control_map
+        available = self._table_columns()
         value_exprs = []
+        missing = []
         for c in self.value_columns:
             if c in required:
                 continue
-            if c in qc_map:
+            if c not in available or (c in qc_map and qc_map[c] not in available):
+                missing.append(c)
+                value_exprs.append(f"NULL AS {quote_ident(c)}")
+            elif c in qc_map:
                 value_exprs.append(
                     f"CASE WHEN {quote_ident(qc_map[c])} = 1 THEN {quote_ident(c)} "
                     f"ELSE NULL END AS {quote_ident(c)}"
                 )
             else:
                 value_exprs.append(quote_ident(c))
+        if missing:
+            logger.warning(
+                "%s is missing value or QC columns %s; returning them as NULL",
+                self.table,
+                missing,
+            )
         cols = ", ".join([quote_ident(c) for c in required] + value_exprs)
 
         time = quote_ident(self.time_column)

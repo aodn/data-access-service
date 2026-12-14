@@ -84,3 +84,4 @@ uv.lock
 tiler_parquets
 tiler_doc
 tiler_parquets_generated
+.tmp/
