@@ -274,8 +274,8 @@ def test_coverage_is_read_from_memory_after_the_load(client, monkeypatch):
     monkeypatch.setattr(data_index, "_data_index_properties", None)
     _insert(client, "a.nc")
 
-    # Not loaded yet: None, with no S3 read on the request path.
-    assert data_index.get_data_index_properties(UUID) is None
+    with pytest.raises(data_index.DataIndexSnapshotUnavailableError):
+        data_index.get_data_index_properties(UUID)
 
     data_index.load_data_index_coverage()
 

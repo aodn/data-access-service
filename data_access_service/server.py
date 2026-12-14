@@ -1,9 +1,11 @@
 import asyncio
 import logging
 import os
+import re
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
+import duckdb
 import uvicorn
 from fastapi import FastAPI
 
@@ -72,6 +74,68 @@ def api_setup(application: FastAPI) -> API:
     return api
 
 
+_CACHE_RETRY_DELAYS = (5, 15, 45)
+
+
+def _transient_read_error(exc: Exception) -> bool:
+    if isinstance(exc, (TimeoutError, ConnectionError)):
+        return True
+    if not isinstance(exc, (duckdb.IOException, duckdb.HTTPException)):
+        return False
+    # DuckDB reports S3 GET timeouts as IOException, including the URL.
+    message = re.sub(r"https?://\S+", "", str(exc).lower())
+    return "http" in message and bool(
+        re.search(
+            r"timeout|timed out|connection reset|\b(408|429|500|502|503|504)\b", message
+        )
+    )
+
+
+async def _warm_data_index(stop: asyncio.Event) -> None:
+    loop = asyncio.get_running_loop()
+    for attempt in range(1, len(_CACHE_RETRY_DELAYS) + 2):
+        if stop.is_set():
+            return
+        started = loop.time()
+        logger.info("Starting data-index cache load (attempt %d)", attempt)
+        try:
+            await asyncio.to_thread(load_data_index_coverage)
+        except Exception as exc:
+            elapsed = loop.time() - started
+            if (
+                stop.is_set()
+                or attempt > len(_CACHE_RETRY_DELAYS)
+                or not _transient_read_error(exc)
+            ):
+                logger.exception("Data-index cache load failed after %.2fs", elapsed)
+                return
+            delay = _CACHE_RETRY_DELAYS[attempt - 1]
+            logger.exception(
+                "Data-index read failed after %.2fs, retrying in %ds", elapsed, delay
+            )
+            with suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(stop.wait(), timeout=delay)
+        else:
+            logger.info("Data-index cache ready in %.2fs", loop.time() - started)
+            return
+
+
+@asynccontextmanager
+async def _data_index_warmup():
+    stop = asyncio.Event()
+    task = asyncio.create_task(_warm_data_index(stop), name="data_index_warmup")
+    try:
+        yield
+    finally:
+        # Stop backoff immediately. Cancelling to_thread would leave DuckDB in use.
+        stop.set()
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await task
+            raise
+
+
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     # Write a health file immediately so an external healthcheck (nginx/ELB)
@@ -102,7 +166,6 @@ async def lifespan(application: FastAPI):
             init_estimation_client()
             init_tiler_duckdb_client()
             init_data_index_client()
-            await asyncio.to_thread(load_data_index_coverage)
             application.state.sites_repositories = build_repositories(
                 sites_duckdb_session
             )
@@ -118,7 +181,8 @@ async def lifespan(application: FastAPI):
                 tiler_warmup_task,
             )
 
-            yield
+            async with _data_index_warmup():
+                yield
     finally:
         logger.info("Shutting down background startup tasks")
         for task in background_tasks:

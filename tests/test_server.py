@@ -1,9 +1,14 @@
-from unittest.mock import MagicMock, patch
+import asyncio
+import threading
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import duckdb
 import pytest
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
 from starlette.testclient import TestClient
 
+from data_access_service import server
 from data_access_service.core.tiler_routes.shared import mark_tiler_ready
 from data_access_service.server import app
 from data_access_service.tiler.services.product.product import Product
@@ -38,6 +43,114 @@ def client():
         with TestClient(app, raise_server_exceptions=True) as c:
             yield c
     del app.dependency_overrides[api_key_auth]
+
+
+@pytest.fixture
+def production_app(mocker):
+    mocker.patch.object(server, "Config").get_config.return_value = object()
+    mocker.patch.object(server, "api_setup")
+    mocker.patch.object(server, "SitesDuckDBClient")
+    mocker.patch.object(server, "init_estimation_client")
+    mocker.patch.object(server, "init_tiler_duckdb_client")
+    mocker.patch.object(server, "init_data_index_client")
+    mocker.patch.object(server, "build_repositories")
+    scheduler = mocker.patch.object(server, "TaskScheduler").return_value
+    scheduler.start_with_initial_run = AsyncMock()
+    mocker.patch.object(server, "run_tiler_warmup")
+    mocker.patch.object(server, "close_estimation_client")
+    mocker.patch.object(server, "close_tiler_duckdb_client")
+    mocker.patch.object(server, "close_data_index_client")
+    mocker.patch.object(server, "os")
+    mocker.patch.object(server, "open", create=True)
+    return FastAPI(lifespan=server.lifespan)
+
+
+@pytest.mark.asyncio
+async def test_serve_during_cache_load_and_wait_before_close(production_app, mocker):
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    served = asyncio.Event()
+    closed_after_load = []
+
+    def load():
+        loop.call_soon_threadsafe(started.set)
+        if release.wait(timeout=10):
+            finished.set()
+
+    mocker.patch.object(server, "load_data_index_coverage", side_effect=load)
+    server.close_data_index_client.side_effect = lambda: closed_after_load.append(
+        finished.is_set()
+    )
+
+    async def serve():
+        async with server.lifespan(production_app):
+            server.init_data_index_client.assert_called_once_with()
+            await started.wait()
+            async with AsyncClient(
+                transport=ASGITransport(app=production_app), base_url="http://test"
+            ) as client:
+                response = await client.get("/openapi.json")
+            assert response.status_code == 200
+            assert not finished.is_set()
+            served.set()
+
+    task = asyncio.create_task(serve())
+    try:
+        await asyncio.wait_for(served.wait(), timeout=5)
+        assert not task.done()
+        server.close_data_index_client.assert_not_called()
+    finally:
+        release.set()
+        await asyncio.wait_for(task, timeout=5)
+    assert closed_after_load == [True]
+
+
+@pytest.mark.asyncio
+async def test_cache_recovers_from_duckdb_timeout(mocker):
+    mocker.patch.object(server, "_CACHE_RETRY_DELAYS", (0, 0))
+    error = duckdb.IOException("Timeout was reached error for HTTP GET")
+    load = mocker.patch.object(
+        server, "load_data_index_coverage", side_effect=[error, None]
+    )
+    await server._warm_data_index(asyncio.Event())
+    assert load.call_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error, attempts",
+    [
+        (TimeoutError(), 3),
+        (duckdb.IOException("disk full"), 1),
+        (duckdb.HTTPException("HTTP GET https://example.com/503/file (HTTP 403)"), 1),
+        (duckdb.HTTPException("HTTP GET https://example.com/file (HTTP 503)"), 3),
+    ],
+)
+async def test_cache_failure_is_logged_and_retries_are_bounded(
+    mocker, caplog, error, attempts
+):
+    mocker.patch.object(server, "_CACHE_RETRY_DELAYS", (0, 0))
+    load = mocker.patch.object(server, "load_data_index_coverage", side_effect=error)
+    await server._warm_data_index(asyncio.Event())
+    assert load.call_count == attempts
+    assert "Data-index cache load failed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_shutdown_interrupts_cache_backoff(mocker):
+    retrying = asyncio.Event()
+    mocker.patch.object(
+        server.logger, "exception", side_effect=lambda *args: retrying.set()
+    )
+    load = mocker.patch.object(
+        server, "load_data_index_coverage", side_effect=TimeoutError()
+    )
+    async with asyncio.timeout(3):
+        async with server._data_index_warmup():
+            await retrying.wait()
+    load.assert_called_once_with()
 
 
 def test_openapi_schema(client):

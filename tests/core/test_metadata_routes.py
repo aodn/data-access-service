@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from data_access_service.config.config import Config
+from data_access_service.core import data_index
 from data_access_service.core.descriptor import Coordinate, Descriptor, TimeRange
 from data_access_service.core.routes import metadata as metadata_routes
 from data_access_service.core.routes.auth import api_key_auth
@@ -13,7 +14,6 @@ from data_access_service.models.data_index_types import DataIndexProperties
 from data_access_service.server import app
 
 URL = f"{Config.BASE_URL}/metadata/uuid-1"
-CO_ONLY = {"include_data_index": "false"}
 NOT_EXIST = {"not_exist": Descriptor(uuid="uuid-1")}
 
 CO_KEY_JSON = {
@@ -140,28 +140,13 @@ def test_no_co_data_and_no_data_index_files_is_not_found(monkeypatch, api, clien
     assert client.get(URL).status_code == 404
 
 
-# include_data_index=false: cloud-optimised keys only.
-
-
-def test_co_keys_only_when_data_index_is_turned_off(monkeypatch, api, client):
-    api.get_mapped_meta_data.return_value = _co_keys()
-    lookup = _in_index(monkeypatch)
-
-    response = client.get(URL, params=CO_ONLY)
-
-    assert response.status_code == 200
-    assert response.json() == {"a.parquet": CO_KEY_JSON}
-    lookup.assert_not_called()
-
-
-def test_no_co_data_is_not_found_when_data_index_is_turned_off(
-    monkeypatch, api, client
-):
-    api.get_mapped_meta_data.return_value = NOT_EXIST
-    lookup = _in_index(monkeypatch)
-
-    assert client.get(URL, params=CO_ONLY).status_code == 404
-    lookup.assert_not_called()
+def test_metadata_schema_has_no_data_index_toggle():
+    paths = app.openapi()["paths"]
+    for suffix in ("/metadata", "/metadata/{uuid}"):
+        operation = paths[f"{Config.BASE_URL}{suffix}"]["get"]
+        assert "include_data_index" not in {
+            param["name"] for param in operation.get("parameters", [])
+        }
 
 
 def test_list_of_all_collections_has_co_keys_only(monkeypatch, api, client):
@@ -174,3 +159,13 @@ def test_list_of_all_collections_has_co_keys_only(monkeypatch, api, client):
     assert response.status_code == 200
     assert response.json() == {"uuid-1": {"a.parquet": CO_KEY_JSON}}
     lookup.assert_not_called()
+
+
+def test_unavailable_snapshot_blocks_single_collection_metadata(
+    api, client, monkeypatch
+):
+    monkeypatch.setattr(data_index, "_data_index_properties", None)
+    api.get_mapped_meta_data.return_value = _co_keys()
+    assert client.get(URL).status_code == 503
+    api.get_mapped_meta_data.return_value = NOT_EXIST
+    assert client.get(URL).status_code == 503

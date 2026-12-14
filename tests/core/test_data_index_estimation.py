@@ -2,8 +2,10 @@
 
 import pandas as pd
 import pytest
+from fastapi.testclient import TestClient
 
-from data_access_service import API
+from data_access_service import API, server
+from data_access_service.core.routes.auth import api_key_auth
 from data_access_service.config.config import Config
 from data_access_service.core import data_index
 from data_access_service.core import api as core_api
@@ -355,3 +357,26 @@ def test_api_estimate_uses_mapping_sizes_for_current_original_netcdfs(
     assert result["estimated_output_bytes"] == 1000
     assert result["per_key"][0]["file_count"] == 2
     assert result["per_key"][0]["missing_size_count"] == 1
+
+
+def test_estimate_sse_distinguishes_unavailable_from_missing(client, monkeypatch):
+    api = API()
+    monkeypatch.setattr(api, "get_api_status", lambda: True)
+    monkeypatch.setattr(server.app.state, "api_instance", api, raising=False)
+    monkeypatch.setitem(
+        server.app.dependency_overrides, api_key_auth, lambda: "testing"
+    )
+    http = TestClient(server.app)
+
+    def estimate():
+        response = http.post(
+            f"{Config.BASE_URL}/data/{UUID}/estimate_size",
+            json={"key": ORIGINAL_NETCDF_KEY},
+        )
+        assert response.status_code == 200
+        assert "event: error" in response.text
+        return response.text
+
+    assert "The data-index snapshot is unavailable." in estimate()
+    data_index.load_data_index_coverage()
+    assert "404: No matching keys" in estimate()

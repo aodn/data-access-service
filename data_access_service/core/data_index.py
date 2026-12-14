@@ -55,6 +55,10 @@ _spatial_loaded = False
 _data_index_properties: Optional[dict[str, DataIndexProperties]] = None
 
 
+class DataIndexSnapshotUnavailableError(RuntimeError):
+    """Coverage and estimates have not both been loaded."""
+
+
 def _get_client() -> DataIndexDuckDBClient:
     """The shared client, built (and ``spatial``-loaded) on first use."""
     global _client, _spatial_loaded
@@ -205,7 +209,11 @@ def load_data_index_coverage() -> None:
 def get_data_index_properties(uuid: str) -> Optional[DataIndexProperties]:
     """The coverage of ``uuid``; None when it is not a data-index uuid.
 
-    A lookup in memory, no S3 read. None until the load is done.
+    Raises DataIndexSnapshotUnavailableError until both caches are ready.
     """
     properties = _data_index_properties
-    return properties.get(uuid) if properties is not None else None
+    if properties is None:
+        raise DataIndexSnapshotUnavailableError(
+            "The data-index snapshot is unavailable."
+        )
+    return properties.get(uuid)
