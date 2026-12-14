@@ -1,9 +1,12 @@
 from http import HTTPStatus
 from typing import Dict, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 
-from data_access_service.core.data_index import get_data_index_properties
+from data_access_service.core.data_index import (
+    DataIndexSnapshotUnavailableError,
+    get_data_index_properties,
+)
 from data_access_service.core.descriptor import Descriptor, KeyType
 from data_access_service.core.data_index_files import ORIGINAL_NETCDF_KEY
 from data_access_service.core.routes.auth import api_key_auth
@@ -19,7 +22,12 @@ def _data_index_metadata(uuid: str) -> Dict[str, Descriptor]:
     Empty when the uuid has none.
     A lookup in memory, so it answers as fast as the cloud-optimised keys.
     """
-    properties = get_data_index_properties(uuid)
+    try:
+        properties = get_data_index_properties(uuid)
+    except DataIndexSnapshotUnavailableError as exc:
+        raise HTTPException(
+            status_code=HTTPStatus.SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
     if properties is None:
         return {}
     return {
@@ -40,12 +48,6 @@ def _data_index_metadata(uuid: str) -> Dict[str, Descriptor]:
 async def get_mapped_metadata(
     uuid: Optional[str] = None,
     request: Request = None,
-    include_data_index: bool = Query(
-        True,
-        description="Also return the key of the collection's data-index files "
-        f"({ORIGINAL_NETCDF_KEY}), when it has any. "
-        "Set to false to get cloud-optimised keys only",
-    ),
 ):
     """The keys of a collection, each with a ``type``.
 
@@ -53,8 +55,8 @@ async def get_mapped_metadata(
     collection has data-index files, one more key for them (``data_index``).
     The caller picks by ``type``. On the data-index key, ``time``, ``lat`` and
     ``lng`` are what the files cover; null when no file has it.
-    ``include_data_index=false`` leaves the data-index key out. 404 when the
-    collection has no key at all.
+    A single collection returns 503 while the data-index snapshot is
+    unavailable and 404 if the collection has no keys.
 
     Without a uuid: the cloud-optimised keys of every collection.
     """
@@ -72,7 +74,7 @@ async def get_mapped_metadata(
 
     has_co_keys = metadata.get("not_exist") is None
     co_keys = metadata if has_co_keys else {}
-    data_index_key = _data_index_metadata(uuid) if include_data_index else {}
+    data_index_key = _data_index_metadata(uuid)
 
     if not has_co_keys and not data_index_key:
         raise HTTPException(
