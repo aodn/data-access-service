@@ -522,7 +522,6 @@ def test_skip_empty_variable_is_not_uploaded(monkeypatch):
 
     assert written == [_ts(3), _ts(1)]
     assert env.sidecar_timestamps() == [_ts(1), _ts(3)]
-    assert env.json[SIDECAR]["empty_timestamps"] == [_ts(2)]
     assert not any(path.endswith(f"/v/{day2}.parquet") for path in env.parquet_paths())
     assert any(
         path.endswith(f"/v/{_ts(1).replace(':', '')}.parquet")
@@ -542,7 +541,6 @@ def test_skip_empty_leaves_the_date_when_another_variable_has_values(monkeypatch
 
     assert _ts(2) in written
     assert _ts(2) in env.sidecar_timestamps()
-    assert _ts(2) not in env.json[SIDECAR]["empty_timestamps"]
     paths = env.parquet_paths()
     assert not any(path.endswith(f"/v/{day2}.parquet") for path in paths)
     assert any(path.endswith(f"/flag/{day2}.parquet") for path in paths)
@@ -552,22 +550,19 @@ def test_skip_empty_leaves_the_date_when_another_variable_has_values(monkeypatch
     assert variables["v"]["timestamps"] == [_ts(1), _ts(3)]
 
 
-def test_all_empty_timestamp_is_recorded_and_not_read_again(monkeypatch):
+def test_all_empty_timestamp_stays_available_without_skip_empty(monkeypatch):
+    """Availability is per variable: with no skip_empty variable, an all-NaN
+    day is uploaded as an empty file and stays available."""
     env = _Env(monkeypatch)
     ds = _fake_dataset(DAYS)
     ds["v"][1] = np.nan
+    day2 = _ts(2).replace(":", "")
 
     written, _ = _sync(monkeypatch, ds)
 
-    assert written == [_ts(3), _ts(1)]
-    assert env.sidecar_timestamps() == [_ts(1), _ts(3)]
-    assert env.json[SIDECAR]["empty_timestamps"] == [_ts(2)]
-
-    env.events.clear()
-    monkeypatch.setattr(gen, "_open_batch", MagicMock())
-    written, _ = _sync(monkeypatch, ds)
-    assert written == []
-    assert env.events == []
+    assert written == [_ts(3), _ts(2), _ts(1)]
+    assert env.sidecar_timestamps() == [_ts(1), _ts(2), _ts(3)]
+    assert any(path.endswith(f"/v/{day2}.parquet") for path in env.parquet_paths())
 
 
 def test_grid_change_converts_the_store_again(monkeypatch):
@@ -674,7 +669,6 @@ def _sync_real_files(monkeypatch, lon_chunk: int = 5) -> dict[str, pd.DataFrame]
             memory_limit="128MB", threads=2, duckdb_temp_dir="test_band_"
         ),
     )
-    assert env.json[SIDECAR]["empty_timestamps"] == [_ts(2)]
     return uploaded
 
 
@@ -689,6 +683,6 @@ def test_banded_files_match_reading_the_whole_grid(monkeypatch, block, lon_chunk
     monkeypatch.setattr(gen, "BAND_BYTES", 1)
     banded = _sync_real_files(monkeypatch, lon_chunk)
 
-    assert sorted(banded) == sorted(whole) and len(whole) == 4
+    assert sorted(banded) == sorted(whole) and len(whole) == 6
     for path, frame in whole.items():
         pd.testing.assert_frame_equal(banded[path], frame)

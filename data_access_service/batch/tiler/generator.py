@@ -9,8 +9,8 @@ How a run goes:
    ``use_fork_process`` is off), so only one store is in memory.
 3. In a store, only timestamps not yet converted are read (or all of them
    with ``regenerate_all``), one zarr time chunk at a time, newest chunk first.
-4. Each timestamp and variable becomes one parquet file. All-NaN
-   timestamps are recorded as empty.
+4. Each timestamp and variable becomes one parquet file. A variable with
+   ``skip_empty_output`` and no values at a timestamp gets none.
 5. The store's ``metadata.json`` is saved after each chunk, so a failed
    run resumes where it stopped.
 6. Once a store is done, it is published to ``root_metadata.json``. Store

@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 import json
 from unittest.mock import AsyncMock, patch
 
@@ -592,10 +593,41 @@ def test_availability_ok(client):
         "product_a": {
             "available_dates": ["2024-06-01", "2024-07-01"],
             "full_date_range": {"start": "2024-06-01", "end": "2024-07-01"},
+            "original_date_range": None,
         }
     }
     assert "max_lods" not in body
     assert "data_tile" not in body
+
+
+def test_availability_original_date_range(client):
+    meta = SimpleNamespace(
+        original_date_range=(
+            "2024-05-01T00:00:00.000000000Z",
+            "2024-08-01T00:00:00.000000000Z",
+        )
+    )
+    with (
+        patch(
+            "data_access_service.core.tiler_routes.products.iter_product_items",
+            return_value=list(_FAKE_PRODUCTS.items()),
+        ),
+        patch(
+            "data_access_service.core.tiler_routes.products.get_available_dates",
+            return_value=_avail(["2024-06-01", "2024-07-01"]),
+        ),
+        patch(
+            "data_access_service.core.tiler_routes.products.get_loaded_store_metadata",
+            return_value=meta,
+        ),
+    ):
+        response = client.get("/api/v1/das/tiler/data_tiles/manifest")
+    product = response.json()["products"]["product_a"]
+    assert product["full_date_range"] == {"start": "2024-06-01", "end": "2024-07-01"}
+    assert product["original_date_range"] == {
+        "start": "2024-05-01T00:00:00Z",
+        "end": "2024-08-01T00:00:00Z",
+    }
 
 
 def test_availability_date_filters(client):

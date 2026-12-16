@@ -47,7 +47,7 @@ flowchart TD
     subgraph SYNC["parquet_generator.sync_store (in the worker)"]
         OPEN["zarr_registry.open_store<br/>normalise TIME/LAT/LON,<br/>reject non-grid / no-time"]
         BUILD["build_metadata<br/>coords + attrs only"]
-        DIFF["_missing_by_chunk<br/>skip converted + empty ts,<br/>newest zarr chunk first"]
+        DIFF["_missing_by_chunk<br/>skip converted ts,<br/>newest zarr chunk first"]
         FETCH["_write_pieces<br/>read one zarr time chunk,<br/>one band of lat rows at a time"]
         SPARSE["_sparse_rows_for_slice<br/>drop NaN, sort in BLOCK=256 order"]
         WRITE["TilerBatchDuckDBClient.write_parquet<br/>per band, then merge_parquet<br/>per timestamp"]
@@ -64,8 +64,8 @@ flowchart TD
 
 Key properties:
 
-- **Incremental.** `metadata.json` lists converted timestamps and all-NaN
-  (`empty_timestamps`) ones; both are skipped next run. A grid or variable
+- **Incremental.** `metadata.json` lists converted timestamps per variable;
+  they are skipped next run. A grid or variable
   change restarts the store.
 - **One store in memory at a time.** Each store runs in a forked child that
   exits when done, so the parent's RSS doesn't accumulate.
