@@ -68,6 +68,10 @@ def build_metadata(store: str, uuid: str, variables: list[str]) -> TilerParquetM
 
     lat = ds["lat"].values
     lon = ds["lon"].values
+    times = ds["time"].values if "time" in ds.coords else []
+    original_date_range = (
+        (_ts_native(times.min()), _ts_native(times.max())) if len(times) else None
+    )
 
     variable_meta = {
         v: TilerVariableMetadata(
@@ -90,6 +94,7 @@ def build_metadata(store: str, uuid: str, variables: list[str]) -> TilerParquetM
         lon=[float(x) for x in lon],
         variables=variable_meta,
         generated_at=datetime.now(timezone.utc).isoformat(),
+        original_date_range=original_date_range,
     )
 
 
@@ -376,10 +381,11 @@ def sync_store(
     - ``max_chunks_per_run`` caps the chunks per run (None: no cap).
     - Existing files are never rewritten; a grid or variable change starts
       the store over.
-    - All-NaN timestamps are recorded as empty and not read again.
-    - A variable in ``skip_empty_variables`` whose grid is all empty is not
-      uploaded and does not gain that instant. A timestamp is done once any
-      variable uploaded a file for it, or every variable was empty.
+    - Availability is per variable. A variable in ``skip_empty_variables``
+      whose grid is all empty at a timestamp is not uploaded and does not
+      gain that instant. Any other variable is uploaded even if empty.
+    - A timestamp is done once any variable uploaded a file for it. One
+      skipped for every variable is read again next run.
     - The sidecar is saved after each chunk, after its files.
     - ``regenerate_all`` ignores what is already in the bucket and converts
       every timestamp, overwriting existing files.
@@ -393,13 +399,11 @@ def sync_store(
     fresh = build_metadata(store, uuid, variables)
     existing = read_metadata(tiler_root_dir, store)
     converted: set[str] = set()
-    empty: set[str] = set()
     # Instants whose file for that variable was uploaded. A skipped variable
     # does not gain the instant. ``converted`` is the union of those lists.
     variable_times: dict[str, set[str]] = {v: set() for v in variables}
     if existing is not None and not regenerate_all:
         if _same_layout(existing, fresh):
-            empty = set(existing.empty_timestamps)
             for name, meta in existing.variables.items():
                 if name in variable_times:
                     variable_times[name] = set(meta.timestamps)
@@ -414,7 +418,7 @@ def sync_store(
     ds_store = get_store(store)
     missing = _missing_by_chunk(
         list(ds_store["time"].values),
-        converted | empty,
+        converted,
         _time_chunk_size(ds_store, variables),
     )
     batches = missing if max_chunks_per_run is None else missing[:max_chunks_per_run]
@@ -434,7 +438,6 @@ def sync_store(
         }
         return replace(
             fresh,
-            empty_timestamps=sorted(empty),
             variables=variable_meta,
         )
 
@@ -472,9 +475,7 @@ def sync_store(
                 )
                 uploads = []
                 for k, ts in steps.items():
-                    if rows[k] == 0:
-                        empty.add(ts)
-                        continue
+                    uploaded = False
                     for v in variables:
                         if var_rows[k, v] == 0 and v in skip_empty:
                             continue
@@ -496,8 +497,10 @@ def sync_store(
                             )
                         )
                         variable_times[v].add(ts)
-                    converted.add(ts)
-                    written.append(ts)
+                        uploaded = True
+                    if uploaded:
+                        converted.add(ts)
+                        written.append(ts)
                 # The sidecar lists these files, so they must be up first.
                 for upload in uploads:
                     upload.result()

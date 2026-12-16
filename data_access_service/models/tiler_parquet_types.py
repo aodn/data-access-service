@@ -79,8 +79,8 @@ class TilerParquetMetadata:
 
     Each variable's ``timestamps`` lists the instants that variable's parquet
     was uploaded. A root ``timestamps`` list on an older file is ignored.
-    ``empty_timestamps`` are instants with no data at all: no files, never
-    read again.
+    ``original_date_range`` is the zarr's own first and last time, whether
+    or not it has data; None on an older sidecar.
     """
 
     uuid: str
@@ -91,31 +91,36 @@ class TilerParquetMetadata:
     lon: list[float]
     variables: dict[str, TilerVariableMetadata]
     generated_at: str
-    empty_timestamps: list[str] = field(default_factory=list)
+    original_date_range: tuple[str, str] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            "original_date_range": (
+                list(self.original_date_range) if self.original_date_range else None
+            ),
             "uuid": self.uuid,
             "dataset": self.dataset,
             "n_i": self.n_i,
             "n_j": self.n_j,
             "lat": self.lat,
             "lon": self.lon,
-            "empty_timestamps": self.empty_timestamps,
             "variables": {k: v.to_dict() for k, v in self.variables.items()},
             "generated_at": self.generated_at,
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "TilerParquetMetadata":
+        raw_range = data.get("original_date_range")
         return cls(
+            original_date_range=(
+                (str(raw_range[0]), str(raw_range[1])) if raw_range else None
+            ),
             uuid=str(data["uuid"]),
             dataset=str(data["dataset"]),
             n_i=int(data["n_i"]),
             n_j=int(data["n_j"]),
             lat=[float(x) for x in data["lat"]],
             lon=[float(x) for x in data["lon"]],
-            empty_timestamps=list(data.get("empty_timestamps", [])),
             variables={
                 k: TilerVariableMetadata.from_dict(v)
                 for k, v in data.get("variables", {}).items()

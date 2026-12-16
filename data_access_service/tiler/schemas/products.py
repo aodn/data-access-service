@@ -129,6 +129,8 @@ class DateRange(BaseModel):
 class ProductAvailability(BaseModel):
     available_dates: list[str]
     full_date_range: DateRange
+    # The zarr's own first and last time, including instants with no data.
+    original_date_range: DateRange | None = None
 
 
 class ManifestResponse(BaseModel):

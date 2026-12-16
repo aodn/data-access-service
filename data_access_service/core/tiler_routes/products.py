@@ -24,6 +24,7 @@ from data_access_service.tiler.services.colormap.categorical import (
 )
 from data_access_service.tiler.services.caching.deduper import Deduper
 from data_access_service.tiler.services.product.manifest import render_manifest
+from data_access_service.tiler.utils.dates import str_to_utc_timestamp, ts_to_utc_iso
 from data_access_service.tiler.services.product.product import Product, get_lod_grids
 from data_access_service.tiler.services.product.registry import (
     iter_product_items,
@@ -165,7 +166,17 @@ async def get_products_availability(
             for d, ts in all_dates
             if (from_ts is None or ts >= from_ts) and (to_ts is None or ts <= to_ts)
         ]
+        meta = get_loaded_store_metadata(product.store)
+        original = meta.original_date_range if meta is not None else None
         products[product_id] = {
+            "original_date_range": (
+                {
+                    "start": ts_to_utc_iso(str_to_utc_timestamp(original[0])),
+                    "end": ts_to_utc_iso(str_to_utc_timestamp(original[1])),
+                }
+                if original
+                else None
+            ),
             "available_dates": dates,
             "full_date_range": {
                 "start": all_dates[0][0] if all_dates else None,
