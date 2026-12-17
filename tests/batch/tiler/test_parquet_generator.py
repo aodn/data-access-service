@@ -339,6 +339,92 @@ def test_regenerate_all_converts_everything_again(monkeypatch):
     assert env.sidecar_timestamps() == [_ts(1), _ts(2), _ts(3)]
 
 
+def _record_sidecars(monkeypatch, env) -> list[dict[str, list[str]]]:
+    """Each sidecar write's ``{variable: timestamps}``, in order."""
+    seen: list[dict[str, list[str]]] = []
+    write = env._write_json
+
+    def recording_write(aws, path, data):
+        seen.append({n: list(v["timestamps"]) for n, v in data["variables"].items()})
+        write(aws, path, data)
+
+    monkeypatch.setattr(gen.storage, "write_json", recording_write)
+    return seen
+
+
+def test_regenerate_all_keeps_existing_timestamps_while_it_runs(monkeypatch):
+    """Chunks are rewritten newest first, but every sidecar written meanwhile
+    still lists the older files, so the API never sees a partial store."""
+    env = _Env(monkeypatch)
+    _sync(monkeypatch, _fake_dataset(DAYS), ("v", "flag"))
+    seen = _record_sidecars(monkeypatch, env)
+
+    _sync(monkeypatch, _fake_dataset(DAYS), ("v", "flag"), regenerate_all=True)
+
+    every_day = [_ts(1), _ts(2), _ts(3)]
+    assert len(seen) == 3
+    assert all(s == {"v": every_day, "flag": every_day} for s in seen)
+
+
+def test_regenerate_all_drops_an_instant_a_skip_empty_variable_lost(monkeypatch):
+    env = _Env(monkeypatch)
+    _sync(monkeypatch, _fake_dataset(DAYS), ("v", "flag"), skip_empty_variables={"v"})
+    ds = _fake_dataset(DAYS)
+    ds["v"][1] = np.nan
+    seen = _record_sidecars(monkeypatch, env)
+
+    _sync(
+        monkeypatch,
+        ds,
+        ("v", "flag"),
+        regenerate_all=True,
+        skip_empty_variables={"v"},
+    )
+
+    variables = env.json[SIDECAR]["variables"]
+    assert variables["v"]["timestamps"] == [_ts(1), _ts(3)]
+    assert variables["flag"]["timestamps"] == [_ts(1), _ts(2), _ts(3)]
+    # Day 2 stays listed until its chunk is read, then goes.
+    assert [_ts(2) in s["v"] for s in seen] == [True, False, False]
+
+
+def test_instants_gone_from_the_zarr_are_dropped(monkeypatch):
+    env = _Env(monkeypatch)
+    _sync(monkeypatch, _fake_dataset(DAYS))
+
+    written, _ = _sync(monkeypatch, _fake_dataset([DAYS[0], DAYS[2]]))
+
+    assert written == []
+    assert env.json[SIDECAR]["variables"]["v"]["timestamps"] == [_ts(1), _ts(3)]
+
+
+def test_regenerate_all_drops_instants_gone_from_the_zarr(monkeypatch):
+    env = _Env(monkeypatch)
+    _sync(monkeypatch, _fake_dataset(DAYS))
+    seen = _record_sidecars(monkeypatch, env)
+
+    _sync(monkeypatch, _fake_dataset([DAYS[0], DAYS[2]]), regenerate_all=True)
+
+    assert all(_ts(2) not in s["v"] for s in seen)
+    assert env.json[SIDECAR]["variables"]["v"]["timestamps"] == [_ts(1), _ts(3)]
+
+
+def test_regenerate_all_after_a_grid_change_starts_empty(monkeypatch):
+    env = _Env(monkeypatch)
+    _sync(monkeypatch, _fake_dataset(DAYS))
+    seen = _record_sidecars(monkeypatch, env)
+
+    ds = _fake_dataset(DAYS).assign_coords(lat=[-41.0, -40.5])
+    _sync(monkeypatch, ds, regenerate_all=True)
+
+    assert seen[0]["v"] == [_ts(3)]
+    assert env.json[SIDECAR]["variables"]["v"]["timestamps"] == [
+        _ts(1),
+        _ts(2),
+        _ts(3),
+    ]
+
+
 def _chunked(ds: xr.Dataset, time_chunk: int) -> xr.Dataset:
     for v in ds.data_vars:
         ds[v].encoding["chunks"] = (time_chunk, 2, 3)

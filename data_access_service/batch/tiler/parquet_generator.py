@@ -382,13 +382,15 @@ def sync_store(
     - Existing files are never rewritten; a grid or variable change starts
       the store over.
     - Availability is per variable. A variable in ``skip_empty_variables``
-      whose grid is all empty at a timestamp is not uploaded and does not
-      gain that instant. Any other variable is uploaded even if empty.
+      whose grid is all empty at a timestamp is not uploaded and loses that
+      instant. Any other variable is uploaded even if empty.
     - A timestamp is done once any variable uploaded a file for it. One
       skipped for every variable is read again next run.
+    - Instants no longer in the zarr are dropped from the sidecar.
     - The sidecar is saved after each chunk, after its files.
-    - ``regenerate_all`` ignores what is already in the bucket and converts
-      every timestamp, overwriting existing files.
+    - ``regenerate_all`` converts every timestamp again, overwriting existing
+      files. The sidecar keeps listing the existing files meanwhile, so it is
+      never partial while the run goes (unless the grid or variables changed).
 
     Returns ``(timestamps written, metadata_path)``.
     """
@@ -398,16 +400,21 @@ def sync_store(
 
     fresh = build_metadata(store, uuid, variables)
     existing = read_metadata(tiler_root_dir, store)
+    ds_store = get_store(store)
+    zarr_times = list(ds_store["time"].values)
     converted: set[str] = set()
-    # Instants whose file for that variable was uploaded. A skipped variable
-    # does not gain the instant. ``converted`` is the union of those lists.
+    # Instants with an uploaded file for that variable. A skipped variable
+    # loses the instant. ``converted`` is the union of those lists, except
+    # with ``regenerate_all``, where nothing counts as converted yet.
     variable_times: dict[str, set[str]] = {v: set() for v in variables}
-    if existing is not None and not regenerate_all:
+    if existing is not None:
         if _same_layout(existing, fresh):
+            in_zarr = {_ts_native(t) for t in zarr_times}
             for name, meta in existing.variables.items():
                 if name in variable_times:
-                    variable_times[name] = set(meta.timestamps)
-                    converted |= variable_times[name]
+                    variable_times[name] = set(meta.timestamps) & in_zarr
+            if not regenerate_all:
+                converted = set().union(*variable_times.values())
         else:
             logger.warning(
                 "Grid or variables of %s changed since the last run; "
@@ -415,9 +422,8 @@ def sync_store(
                 store,
             )
 
-    ds_store = get_store(store)
     missing = _missing_by_chunk(
-        list(ds_store["time"].values),
+        zarr_times,
         converted,
         _time_chunk_size(ds_store, variables),
     )
@@ -478,6 +484,9 @@ def sync_store(
                     uploaded = False
                     for v in variables:
                         if var_rows[k, v] == 0 and v in skip_empty:
+                            # Its file from an earlier run, if any, is
+                            # left in the bucket but no longer listed.
+                            variable_times[v].discard(ts)
                             continue
                         local_path = pieces[k, v][0]
                         if len(pieces[k, v]) > 1:
